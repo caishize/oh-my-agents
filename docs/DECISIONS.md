@@ -2,7 +2,7 @@
 
 ## ADR-001 · Session-scoped automation · 2026-12-13
 
-Use the existing lifecycle entry point with an explicit run mode. Keep ordinary advice
+Match development requests through the existing implicit lifecycle skill. Keep ordinary advice
 read-only. One coordinator owns the plan. Host workers handle independent tasks. A fresh
 evaluator challenges the integrated change. Three roles need no permanent agent pool.
 
@@ -12,7 +12,7 @@ evaluator challenges the integrated change. Three roles need no permanent agent 
 | Grade every small change independently? | Use targeted checks per task and one full evaluation of the integrated result. Reopen only confirmed issues, then recheck the final snapshot. |
 | Chain gstack and Claude commands? | Consume existing specs, QA reproductions and bound review artifacts. This avoids duplicate work and keeps the plugin usable without either host. |
 | Add another workflow database? | Derive batches and decisions from v2 plans and v1 signals. The coordinator must reconcile live ownership before reassignment. |
-| Add skills for each phase? | Keep 11 discovery entries and 5 hook registrations. Load the run procedure only when requested. Retain workflows that enforce project-specific contracts. |
+| Add skills for each phase? | Keep 11 discovery entries and 5 hook registrations. Load the procedure on a matching user request. Retain workflows that enforce project-specific contracts. |
 
 Revisit a procedure when the host provides the same observable behavior. Compare real
 task time, repeat check counts, escaped defects and intervention rates on comparable

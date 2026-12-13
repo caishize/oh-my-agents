@@ -17,6 +17,10 @@ in the user's message; Codex does not substitute an `$ARGUMENTS` variable.
    `docs/CODEX.md` for host limitations; plugin root variables are guaranteed only in hooks.
 3. Update root AGENTS.md with a concise commands table, actual layer boundaries, conventions
    and documentation links. Keep it under 60 lines when practical. Merge rather than replace.
+   Include this routing rule once if no equivalent exists, adapting the skill name or
+   installed path to the host: "For requests to change code, automatically follow
+   $oh-my-agents:lifecycle through implementation, checks, repair and independent review.
+   Keep questions and planning read-only. Honor explicit scope and delivery permissions."
    Add nested AGENTS.md only where module rules differ; honor the user's authorization and
    avoid generated repository overviews. Never rename existing user files blindly.
 4. Create only missing project docs: architecture, conventions, testing, lint/TASTE rules,

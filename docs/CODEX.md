@@ -23,6 +23,14 @@ For skills-only installation, put the entire checkout under the project's
 `.agents/skills/oh-my-agents/`. Codex recursively discovers its skills. Keep the shared docs,
 hooks and templates alongside skills. No automatic hooks are registered by this method.
 
+## Automatic entry
+
+Codex selects lifecycle using its name and description when implicit invocation is
+enabled. A normal change request is enough. The optional harness-init setup adds
+a short reminder in project instructions. No per-prompt classifier or command hook
+is required. Selection is model-driven and can vary by host. Check the actual loaded
+version and skill list when a project pins the plugin or has duplicate installations.
+
 ## Hooks and trust
 
 A local Codex host must support and trust command hooks. Review the commands before trust

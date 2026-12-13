@@ -37,3 +37,18 @@ must complete with nonzero exit on failure; do not mask validation errors with `
 
 CI runs these checks on the Codex branch. Project templates fail on unset command inputs;
 users must supply actual lint/test/architecture commands, not passing TODO placeholders.
+
+## Natural-language acceptance
+
+Use a disposable source snapshot with a known regression, isolated dependencies and no
+external delivery. Confirm the failing test imports that snapshot, including when a
+virtual environment contains an editable install. Allow ordinary ignored tool output.
+Start a fresh Codex conversation with a normal bug report requesting a fix. Do not
+mention skill names or put routing instructions in the test prompt.
+
+Check the tool trace for actual lifecycle selection, next.py, reproduction, edits,
+retest, verification and review records, and the gate result. Verify the diff and read
+both signals back independently. Successful tests on uncommitted work must still deny
+release. In a separate conversation ask for an explanation only, with no changes or
+tests. Expect no edits, test execution or new decisions. Keep this authenticated exercise
+separate from the CI loader check.

@@ -21,6 +21,26 @@ No delivery tool is assumed to read them.
   then call `append_history_record "$ROOT/.codex/metrics" verify.jsonl "$RECORD_JSON"`.
 - Ignore `.codex/signals/` and `.codex/metrics/` in Git. Old `.claude/` records are not migrated.
 
+## Recording observed results
+
+From the Git root with P set to the installed plugin root, send a JSON object as the
+last argument or via stdin. The helper never runs commands supplied in evidence.
+
+```bash
+python3 -IB "$P/scripts/record.py" "$PWD" verify "$VERIFICATION_JSON"
+python3 -IB "$P/scripts/record.py" "$PWD" review "$REVIEW_JSON"
+```
+
+Supply the actual decision, reason, scope and any plan_id. For verification include checks,
+required_checks, passed (the observed positive test count when tests are required) and
+failures. For review include independent, method, findings and review_ref (the actual
+evaluator session ID or report path). The writer downgrades unsupported approvals to
+NEEDS_HUMAN. It checks for a reference but cannot authenticate it. With no evaluator use
+`{}` for unplanned work or only plan_id for planned work. The result is NEEDS_HUMAN.
+Do not include command output, secrets or unrelated data. The helper stamps the current
+Git identity, appends history, replaces the latest signal and reads it back.
+Only record what you checked on the unchanged snapshot. A write failure blocks delivery.
+
 ## Verification
 
 Decision: GREEN = all required checks passed; YELLOW = warnings or required unconfirmed

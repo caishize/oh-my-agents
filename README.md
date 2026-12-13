@@ -1,6 +1,6 @@
 # oh-my-agents for Codex
 
-专用于 Codex 的 `codex` 分支（`4.0.0-codex.2`）。Claude Code 版本保留在 `main`。
+专用于 Codex 的 `codex` 分支（`4.0.0-codex.3`）。Claude Code 版本保留在 `main`。
 围绕架构约束、文档、可观测性和熵管理，提供 **11 个技能、原生 Hook 和质量决策信号**。
 
 ## 安装
@@ -30,15 +30,19 @@ codex plugin add oh-my-agents@oh-my-agents-codex
 必须保留完整目录，让技能中的共享脚本和模板引用有效。该方式不注册插件 Hook，
 技能调用使用不带插件前缀的 `$harness-init`、`$verify` 等名称。
 
-## 一次授权，持续到验收
+## 直接说需求
 
-在 Codex 会话中输入目标，或指定已有计划。以下是三种独立用法。
+在启用插件的 Codex 会话中正常提出需求即可，无需指定技能名或输入 `run`。
 
 ```text
-$oh-my-agents:lifecycle run 修复重复提交订单的问题，补回归测试，完成验证和独立评审
-$oh-my-agents:lifecycle run --plan plan-checkout
-$oh-my-agents:lifecycle recover
+帮我修复重复点击升级按钮会提交两次的问题。
+员工列表需要支持按状态筛选，并保留上次选择。
+只分析为什么会重复提交，先不要改代码。
 ```
+
+前两条由 Codex 按语义选择开发流程，最后一条只分析。仅要求方案、审查或运行测试时，
+只做指定工作。宿主需要能发现新版技能，已固定旧版本的项目需先更新。
+已有计划可以直接说明“继续完成 plan-checkout”。原有 `lifecycle run` 写法继续兼容。
 
 小修复直接明确验收条件。多任务按依赖和文件读写范围分批，已在执行的任务保留槽位。
 有权限且宿主支持时使用原生并行，其他情况顺序执行。集成后统一验证、独立评审，
@@ -52,7 +56,7 @@ $oh-my-agents:lifecycle recover
 
 ## 使用
 
-在 Codex 消息中引用技能，参数写在技能名后：
+需要单独使用某项能力时，也可以在 Codex 消息中引用技能。
 
 ```text
 $oh-my-agents:harness-init --quick
@@ -75,7 +79,7 @@ $oh-my-agents:lifecycle next
 | `$oh-my-agents:legibility-score` | 基于证据的项目就绪评分 |
 | `$oh-my-agents:harness-dashboard` | 带来源说明的检查、评审和层级指标 |
 | `$oh-my-agents:gstack-sync` | 可选的 gstack 只读产物集成 |
-| `$oh-my-agents:lifecycle` | 显式 run 自动实施、验收和修复，默认只读 |
+| `$oh-my-agents:lifecycle` | 自动识别研发需求并实施、验证和复评，进度查询只读 |
 
 初始化、规则编码和 gstack 设置默认只接受显式调用，避免隐式修改项目配置。
 Codex 读取 `AGENTS.md`；项目配置、信号、日志位于 `.codex/`。既有 Claude 状态不会

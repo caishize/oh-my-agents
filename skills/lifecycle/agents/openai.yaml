@@ -1,6 +1,6 @@
 interface:
   display_name: "Lifecycle"
-  short_description: "Check progress or run the development loop"
-  default_prompt: "Use $oh-my-agents:lifecycle for this project."
+  short_description: "Automatically implement and verify coding requests"
+  default_prompt: "Use $oh-my-agents:lifecycle to handle my development request or check progress."
 policy:
   allow_implicit_invocation: true

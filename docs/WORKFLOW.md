@@ -1,7 +1,10 @@
 # Codex delivery loop
 
-`$oh-my-agents:lifecycle run <goal or spec>` or `$oh-my-agents:lifecycle run --plan plan-x`
-starts the loop. The Codex session drives it. No resident scheduler, extra credentials or
+Start on a natural-language coding request, such as “Fix the duplicate submission
+when a user clicks twice.” Resolve intent from the actual user message. Questions,
+plans, status checks and review-only requests never start edits. Explicit
+`$oh-my-agents:lifecycle run --plan plan-x` remains available to disambiguate a plan.
+The Codex session drives it. No resident scheduler, extra credentials or
 other installation is required. `next`, `recover` and `status` only inspect state.
 
 ## 1. Agree on acceptance
@@ -45,7 +48,7 @@ Omit the plan argument for an unplanned change. Prior signals describe their ori
 snapshot only. Changes, uncertain provenance or a different goal invalidate reuse.
 After any edits, always verify the new snapshot before relying on a previous decision.
 
-| Action | Coordinator response in run mode |
+| Action | Coordinator response for development requests |
 |---|---|
 | inspect, plan, select | Establish the goal, repair invalid input or identify the intended plan. |
 | resume, implement | Reconcile owners and run the eligible batch. |

@@ -10,7 +10,7 @@
         "source": "local",
         "path": "./"
       },
-      "version": "4.0.0-codex.2",
+      "version": "4.0.0-codex.3",
       "description": "Plan, implement, verify and repair changes with Codex, independent review and evidence-based gates."
     }
   ]

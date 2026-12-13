@@ -60,8 +60,8 @@ Record plan_id when selected and UTC ts. Set independent=true only for an indepe
 evaluation. Set scope=all only for the entire intended change against its actual base and
 all planned acceptance. Use scope=partial for a subset, an unknown base or a narrow audit.
 An empty working diff on a committed branch is insufficient. Include failing reproductions
-and regression checks in the handoff. Stamp HEAD and dirty per the signal contract; if source changes
-during review, invalidate or rerun it. Write `.codex/signals/review-latest.json` and append
-`.codex/metrics/reviews.jsonl` using `append_history_record` from the common library.
-The record includes typed `findings[]`; the compact signal follows the contract byte limit.
+and regression checks in the handoff. If source changes during review, rerun it.
+Use [record.py](../../docs/SIGNALS.md) with method, findings, reason and review_ref
+(the actual evaluator session ID or independent report path from a completed review).
+A wait event or tool availability alone supplies no verdict. Never invent references. Missing independent evaluation must be recorded as NEEDS_HUMAN.
 Report the decision, findings, independent evaluation method, limitations and next skill.

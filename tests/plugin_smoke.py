@@ -61,6 +61,11 @@ def check_discovery(env):
             assert not records.get("errors"), records.get("errors")
             installed_skills = [s for s in records["skills"] if s.get("pluginId") == PLUGIN_ID]
             assert {s["name"] for s in installed_skills} == expected
+            entry = next(s for s in installed_skills if s["name"] == "oh-my-agents:lifecycle")
+            assert "coding requests" in entry["description"] and "修复" in entry["description"], entry
+            policy = Path(entry["path"]).parent / "agents/openai.yaml"
+            assert "allow_implicit_invocation: true" in policy.read_text()
+            print("PASS: installed lifecycle advertises implicit coding requests")
             for skill in installed_skills:
                 assert skill["enabled"] and skill.get("interface"), skill["name"]
                 assert Path(skill["path"]).is_file(), skill["path"]

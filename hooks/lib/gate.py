@@ -113,7 +113,10 @@ class Gate:
         return ""
 
     def complete(self):
-        sig = self.read(VERIFY)
+        return self.verification_error(self.read(VERIFY))
+
+    @staticmethod
+    def verification_error(sig):
         required = sig.get("required_checks", list(CHECKS))
         checks = sig.get("checks")
         if (sig.get("scope") != "all" or sig.get("failures", []) != [] or not isinstance(checks, dict)

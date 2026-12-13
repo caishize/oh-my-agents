@@ -25,7 +25,7 @@ Resolve PLUGIN_DIR from this installed skill. Arguments may name a spec path or 
    the dependency graph and first batch with
    `python3 -IB "$PLUGIN_DIR/scripts/batch.py" "$PLAN_FILE"` from the project root. Never overwrite an existing active plan.
 6. Present task order, acceptance, evidence and unresolved constraints. Return control to the caller.
-   Only an authorized lifecycle run proceeds into implementation.
+   Proceed into implementation when the user requested the change itself.
 
 The plan is consumed by `$oh-my-agents:verify`, `$oh-my-agents:lifecycle` and the plan-validation hook. Completion is
 confirmed by executed acceptance, not an implementer's claim. Move a completed plan to the

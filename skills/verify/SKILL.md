@@ -32,13 +32,10 @@ Arguments in the user's message select `all|build|test|lint|arch` (default `all`
 6. Derive RED for any FAIL; YELLOW for warnings or required SKIP/unconfirmed acceptance;
    GREEN only for all required checks passing. Out-of-scope checks may be SKIP, but a partial
    scope cannot satisfy a full release gate. Record the scope explicitly.
-7. Write `.codex/signals/verify-latest.json` and append a validated record with typed
-   `failures[]` to `.codex/metrics/verify.jsonl`. Anchor all paths to the project root.
-   Resolve `PLUGIN_DIR` from this skill's installed path, then source
-   `"$PLUGIN_DIR/hooks/lib/common.sh"` and use `append_history_record` for history.
-   Use JSON encoding; no unquoted placeholder heredocs. Signals include HEAD and freshness
-   evidence from the contract, including plan_id when selected and dirty on uncommitted work.
-   The latest signal is compact; detailed evidence is in history.
+7. From the Git root use the installed plugin's [record helper](../../docs/SIGNALS.md)
+   once with real results. It writes history and the compact verify signal. A zero exit
+   confirms recording only. Inspect the returned decision. Never reuse a prior signal
+   on failure. If ledger writes are prohibited, report the results without a gate pass.
 8. Report the decision, executed checks/counts, failures and next action. Name
    `$oh-my-agents:harness-review` after a full GREEN result, or the failed checks after RED.
 

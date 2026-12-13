@@ -7,7 +7,7 @@
   "homepage": "https://github.com/caishize/oh-my-agents",
   "repository": "https://github.com/caishize/oh-my-agents",
   "license": "MIT",
-  "version": "4.0.0-codex.2",
+  "version": "4.0.0-codex.3",
   "description": "Plan, implement, verify and repair changes with Codex, independent review and evidence-based gates.",
   "skills": "./skills/",
   "hooks": "./hooks/hooks.json",

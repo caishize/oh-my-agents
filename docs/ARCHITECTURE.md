@@ -16,6 +16,7 @@ The four pillars are architecture, documentation, observability and entropy mana
 | hooks/lib/common.sh | Root resolution, passive discovery, shell helpers and history |
 | hooks/lib/gate.py | One evidence snapshot and shared decision predicates |
 | scripts/batch.py | Read-only plan validation and conflict-aware task selection |
+| scripts/record.py | Record the caller’s verification and review evidence with Git identity |
 | scripts/next.py | Read-only next action for lifecycle and advisories |
 | scripts/gate.sh | Explicit release gate for any compatible host |
 | templates/ | Target project config and real-check scaffolding |
