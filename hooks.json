@@ -6,17 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ./hooks/antigravity-adapter.py PreToolUse arch-check.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "python3 ./hooks/antigravity-adapter.py PreToolUse safety-check.sh",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "python3 ./hooks/antigravity-adapter.py PreToolUse plan-validation-check.sh",
+            "command": "python3 ./hooks/antigravity-adapter.py PreToolUse arch-check.sh safety-check.sh plan-validation-check.sh",
             "timeout": 10
           }
         ]
@@ -39,7 +29,7 @@
           {
             "type": "command",
             "command": "python3 ./hooks/antigravity-adapter.py PostToolUse session-metrics.sh plan-validation-check.sh",
-            "timeout": 10
+            "timeout": 5
           }
         ]
       }
@@ -47,29 +37,22 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "python3 ./hooks/antigravity-adapter.py PreInvocation",
-        "timeout": 10
+        "command": "sh -c 'if [ \"${GSTACK_SESSION_KIND:-}\" != \"spawned\" ]; then d=\"${TMPDIR:-/tmp}/oh-my-agents-agy-$(id -u)\"; set -- \"$d\"/*.json; if [ -e \"$1\" ]; then exec python3 ./hooks/antigravity-adapter.py PreInvocation; fi; fi; cat >/dev/null; printf \"{}\\n\"'",
+        "timeout": 5
       }
     ],
     "PostInvocation": [
       {
         "type": "command",
-        "command": "python3 ./hooks/antigravity-adapter.py PostInvocation doc-drift-check.sh",
-        "timeout": 15
-      }
-    ],
-    "Stop": [
-      {
-        "type": "command",
-        "command": "python3 ./hooks/antigravity-adapter.py Stop doc-drift-check.sh",
+        "command": "sh -c 'if [ \"${GSTACK_SESSION_KIND:-}\" = \"spawned\" ]; then cat >/dev/null; printf \"{}\\n\"; exit 0; fi; exec python3 ./hooks/antigravity-adapter.py PostInvocation doc-drift-check.sh'",
         "timeout": 10
       }
     ],
     "SessionStart": [
       {
         "type": "command",
-        "command": "python3 ./hooks/antigravity-adapter.py SessionStart doc-drift-check.sh",
-        "timeout": 10
+        "command": "sh -c 'if [ \"${GSTACK_SESSION_KIND:-}\" = \"spawned\" ]; then cat >/dev/null; printf \"{}\\n\"; exit 0; fi; exec python3 ./hooks/antigravity-adapter.py SessionStart doc-drift-check.sh'",
+        "timeout": 5
       }
     ]
   }

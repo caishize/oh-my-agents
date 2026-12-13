@@ -11,7 +11,7 @@ bash tests/test-skills.sh
 bash tests/test-antigravity.sh
 node --check workflows/harness-audit.js
 
-# Native Antigravity CLI strict plugin validation (tested on agy 1.4.7)
+# Native Antigravity CLI strict plugin validation (tested on agy 1.4.12)
 agy plugin validate . --strict --json
 ```
 
@@ -24,8 +24,8 @@ make test     # or: npm test / cargo test / pytest
 # Run specific test
 make test FILE=path/to/test
 
-# Run with coverage
-make test-coverage
+# Run headless E2E receipts (optional, when gstack /digital-twin is installed)
+gstack-e2e-receipt run
 ```
 
 ## Structural Tests
@@ -62,18 +62,16 @@ def test_naming_conventions():
     pass
 ```
 
-## Coverage Guidelines
+## Behavior-First Testing Guidelines
 
-<!-- Define your coverage targets here -->
-<!-- Example:
-- New code: 80% line coverage minimum
-- Critical paths (auth, payments): 95% minimum
-- Structural tests: 100% (they enforce the harness)
--->
+Prefer **observable contracts and invariants** over percentage coverage targets:
+- **Public behavior & contracts**: test inputs, outputs, state transitions, auth/privacy boundaries, and error remediation — not private helpers or internal mock call order.
+- **Boundary & API/CLI flows**: pair fast unit/invariant tests with headless contract E2E checks (e.g., `gstack-e2e-receipt` / `.gstack/e2e.json` or CLI smoke commands).
+- **Structural invariants**: enforce layer boundaries, naming, and file size limits mechanically on every PR.
 
 ## Test Patterns
 
-- **Tests first**: Write failing tests before implementation (see `/spec-to-task`)
-- **Behavior, not implementation**: Test what code does, not how it does it
-- **Structural tests enforce the harness**: Layer boundaries, naming, file sizes
-- **Each taste-encoded rule needs tests**: Both positive and negative cases
+- **Feature tasks — failing tests first**: write failing tests before implementing new feature code layers (`kind: "feature"` in `/spec-to-task`).
+- **Bugfix / refactor / chore tasks**: a runnable reproduction or behavior contract `acceptance` command suffices (universal fix-it-test-first dogma is not required).
+- **Behavior, not implementation**: test what code does, not how it does it.
+- **Each TASTE rule needs tests**: both positive (bad pattern caught) and negative (good pattern allowed) cases.

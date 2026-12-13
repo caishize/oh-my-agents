@@ -1,6 +1,6 @@
 ---
 name: harness-dashboard
-description: "Harness health overview and metric analysis — per-edit layer balance, plan progress, verify/review velocity, entropy and legibility trends, gstack lifecycle coverage. Supports deep-dive queries (layer-balance, trends, velocity, export); every row names a file source. Aliases: 仪表盘, 看板, 运行状态, 指标查询, 度量分析"
+description: "Harness health & metric deep-dives — layer balance, verify/review velocity, trends, gstack coverage. Aliases: 仪表盘, 看板"
 user-invocable: true
 argument-hint: "[--days N] [--plan plan-id] [--json] [--query layer-balance|trends|velocity|export]"
 allowed-tools: Read, Glob, Grep, Bash, view_file, find_by_name, grep_search, run_command
@@ -53,14 +53,11 @@ See [DEEP-DIVE.md](DEEP-DIVE.md) for query formats and output templates.
    probe is presence-based — never required.
 
    ```bash
-   _t=$(git rev-parse --show-toplevel 2>/dev/null || echo ""); _r=""; for _p in "${CLAUDE_PLUGIN_ROOT:-}" "${AGY_PLUGIN_ROOT:-}" "$_t" "${_t:+$_t/.agents/plugins/oh-my-agents}" . .agents/plugins/oh-my-agents .. ../.agents/plugins/oh-my-agents "${HOME:+$HOME/.gemini/config/plugins/oh-my-agents}" "${HOME:+$HOME/.gemini/antigravity-cli/config/plugins/oh-my-agents}"; do [ -n "$_p" ] && [ "$_p" != "/" ] && [ -f "$_p/hooks/lib/common.sh" ] && { _r="$_p"; break; }; done; [ -n "$_r" ] && source "$_r/hooks/lib/common.sh" || { echo "ERROR: oh-my-agents common.sh not found" >&2; exit 1; }
+   _t=$(git rev-parse --show-toplevel 2>/dev/null || echo ""); _r=""; for _p in "${PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}" "${AGY_PLUGIN_ROOT:-}" "$_t" "${_t:+$_t/.agents/plugins/oh-my-agents}" . .agents/plugins/oh-my-agents .. ../.agents/plugins/oh-my-agents "${HOME:+$HOME/.gemini/config/plugins/oh-my-agents}" "${HOME:+$HOME/.gemini/antigravity-cli/config/plugins/oh-my-agents}"; do [ -n "$_p" ] && [ "$_p" != "/" ] && [ -f "$_p/hooks/lib/common.sh" ] && { _r="$_p"; break; }; done; [ -n "$_r" ] && source "$_r/hooks/lib/common.sh" || { echo "ERROR: oh-my-agents common.sh not found" >&2; exit 1; }
    gstack_detect || true
    ROOT=$(harness_root) || exit 1   # `.gstack/…` globs are rooted here, never at the shell cwd
 
-   # Usage: projects/<slug>/timeline.jsonl is ALWAYS written by gstack-skill-start/-end
-   # ({skill,event:started|completed,branch,outcome,duration_s,ts}); skill-usage.jsonl is
-   # telemetry-gated (default off) and is NOT read. Lifecycle coverage comes from here. Our
-   # OWN skills' cost/frequency is the platform's job: run /skill-doctor, never count here.
+   # Usage: projects/<slug>/timeline.jsonl is ALWAYS written by gstack-skill-start/-end.
    [ -f "$GSTACK_TIMELINE" ] && \
      echo "Timeline entries: $(wc -l < "$GSTACK_TIMELINE") — skills completed (7d): $(grep -h '"completed"' "$GSTACK_TIMELINE" | grep -oE '"skill":"[^"]+"' | sort | uniq -c | sort -rn | head -8)"
 
@@ -73,10 +70,11 @@ See [DEEP-DIVE.md](DEEP-DIVE.md) for query formats and output templates.
      echo "Landings:   $(ls $GSTACK_PROJECTS/*-landing-*.md 2>/dev/null | wc -l)"
    fi
 
-   # Local-repo deploy artifacts — markdown, not JSON (`.gstack/landing-reports/` never existed)
+   # Local-repo deploy & headless E2E artifacts (read-only)
    DEPLOY_LOCAL=$(ls "$ROOT"/.gstack/deploy-reports/*.md 2>/dev/null | wc -l)
    CANARY_LOCAL=$(ls "$ROOT"/.gstack/canary-reports/*.md 2>/dev/null | wc -l)
-   echo "Deploy reports (local):  $DEPLOY_LOCAL    Canary reports (local): $CANARY_LOCAL"
+   E2E_RECEIPT=$([ -f "$ROOT/.gstack/e2e.json" ] && echo present || echo absent)
+   echo "Deploy reports (local):  $DEPLOY_LOCAL    Canary reports (local): $CANARY_LOCAL    E2E receipt (.gstack/e2e.json): $E2E_RECEIPT"
 
    # gbrain (paths from gbrain_detect: ~/.gstack-brain-worktree + projects/<slug>/learnings.jsonl)
    [ -n "$GBRAIN_WT" ] && echo "GBrain worktree:  $GBRAIN_WT"
@@ -142,14 +140,13 @@ Generate the top 3 actionable recommendations based on the data:
 - If gstack installed but no dual reviews -> recommend `/harness-review` for next PR
 - If design docs exist without matching plans -> recommend `/spec-to-task --from-design`
 - If unencoded gbrain candidates exist (candidate queue per `/lifecycle improve`) ->
-  recommend `/encode-mistake --from-gbrain` (the old investigate→encode rate was circular
-  — `investigations.jsonl` is the encode PROVENANCE LEDGER, not a candidate source)
+  recommend `/encode-mistake --from-gbrain`
 - If a TASTE-NNN rule (docs/LINTING.md) has matched 0 violations in 30+ days of session
   metrics -> note it as an **evidence-gated sunset candidate** (human-reviewed, never auto-removed)
 - If first-pass-GREEN rate is declining while a TASTE rule keeps matching -> the rule works;
   if the same violation recurs *despite* a rule, the enforcement is weak -> recommend `/arch-guard`
 - If unencoded learnings > 5 -> recommend `/encode-mistake --from-gbrain learning`
-- If a plan's re-verify count ≥ 3 with the same reason -> the loop is not converging; recommend `/investigate` (gstack) then `/encode-mistake`
+- If a plan's re-verify count ≥ 3 with the same typed key -> loop is not converging; recommend isolated root-cause debugging (or `/qa`) then `/encode-mistake`
 - If gstack version < integration.json min_supported -> recommend `/gstack-sync --contract-check`
 - If landing reports exist but DORA shows [proxy] only -> note the mapping is wired
 - If lifecycle phases are skipped -> recommend `/lifecycle status` to identify gaps

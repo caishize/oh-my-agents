@@ -1,9 +1,9 @@
 ---
 name: arch-guard
-description: "Set up and manage architectural enforcement — custom linters, structural tests, dependency layer validation. Reads .claude/harness.json. Integrates with nested CLAUDE.md. Use /harness-review for per-PR review instead. Aliases: 架构检查, 架构守卫, 依赖检查, 分层检查, 架构约束, 架构合规"
+description: "Set up architectural enforcement — layer rules, Providers, structural tests. Reads .claude/harness.json. Aliases: 架构守卫, 分层检查"
 user-invocable: true
 argument-hint: "[scope: full|layers|naming|size|providers]"
-allowed-tools: Read, Write, Edit, Glob, Grep, Bash, view_file, write_to_file, replace_file_content, multi_replace_file_content, find_by_name, grep_search, run_command
+allowed-tools: Read, Write, Edit, Glob, Grep, Bash, write_file, edit_file, view_file, write_to_file, replace_file_content, multi_replace_file_content, find_by_name, grep_search, run_command
 ---
 
 # Arch Guard

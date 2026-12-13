@@ -1,6 +1,6 @@
 ---
 name: verify
-description: "Post-execution verification — runs build, test, lint, and architecture checks, then writes a GREEN/YELLOW/RED decision signal (.claude/signals/verify-latest.json) plus typed failures[] that the gate ladder and /lifecycle route on (the ladder's APPROVE rung is the pre-ship check); confirms done for tasks whose acceptance ran green. Use after completing a task before /harness-review. Aliases: 验证, 验收, 构建检查, 测试验证, 全量检查"
+description: "Run lint/build/test/arch checks, write GREEN/YELLOW/RED signal + typed failures[], confirm plan done. Aliases: 验证, 验收"
 user-invocable: true
 argument-hint: "[scope: all|build|test|lint|arch] [--plan <plan-id>]"
 allowed-tools: Read, Glob, Grep, Bash, view_file, find_by_name, grep_search, run_command
@@ -131,58 +131,52 @@ Decision from the check results:
 - **RED** — any in-scope check FAILED
 
 ```bash
-_t=$(git rev-parse --show-toplevel 2>/dev/null || echo ""); _r=""; for _p in "${CLAUDE_PLUGIN_ROOT:-}" "${AGY_PLUGIN_ROOT:-}" "$_t" "${_t:+$_t/.agents/plugins/oh-my-agents}" . .agents/plugins/oh-my-agents .. ../.agents/plugins/oh-my-agents "${HOME:+$HOME/.gemini/config/plugins/oh-my-agents}" "${HOME:+$HOME/.gemini/antigravity-cli/config/plugins/oh-my-agents}"; do [ -n "$_p" ] && [ "$_p" != "/" ] && [ -f "$_p/hooks/lib/common.sh" ] && { _r="$_p"; break; }; done; [ -n "$_r" ] && source "$_r/hooks/lib/common.sh" || { echo "ERROR: oh-my-agents common.sh not found" >&2; exit 1; }
+_t=$(git rev-parse --show-toplevel 2>/dev/null || echo ""); _r=""; for _p in "${PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}" "${AGY_PLUGIN_ROOT:-}" "$_t" "${_t:+$_t/.agents/plugins/oh-my-agents}" . .agents/plugins/oh-my-agents .. ../.agents/plugins/oh-my-agents "${HOME:+$HOME/.gemini/config/plugins/oh-my-agents}" "${HOME:+$HOME/.gemini/antigravity-cli/config/plugins/oh-my-agents}"; do [ -n "$_p" ] && [ "$_p" != "/" ] && [ -f "$_p/hooks/lib/common.sh" ] && { _r="$_p"; break; }; done; [ -n "$_r" ] && source "$_r/hooks/lib/common.sh" || { echo "ERROR: oh-my-agents common.sh not found" >&2; exit 1; }
 ROOT=$(harness_root) && ensure_harness_dir "$ROOT" signals metrics || exit 1
 TS=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)
 BRANCH=$(git -C "$ROOT" branch --show-current 2>/dev/null || echo unknown)
 COMMIT=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)   # freshness predicate stamp
+WTREE=$(gstack_wtree_stamp "$ROOT" || true)   # non-empty iff gstack-wtree executable & ledgers gitignored (git check-ignore)
 # Compute DECISION (GREEN|YELLOW|RED), per-check LINT/BUILD/TEST/ARCH (PASS|FAIL|WARN|SKIP),
 # PLAN_ID (from --plan or auto-detected, else null), and REASON (≤120 chars).
-# first_pass = true when no prior RED exists for this plan/branch in verify.jsonl
-# during the current plan cycle (grep verify.jsonl before writing).
-# Build the JSON with python3 / jq / printf for correct escaping — never an
-# unquoted heredoc with literal placeholders. Include "commit": "$COMMIT".
+# first_pass = true when no prior RED exists for this plan/branch in verify.jsonl.
+# Build JSON with python3 / jq / printf (never unquoted heredoc). Include "commit": "$COMMIT"
+# and optional "wtree": "$WTREE" when non-empty.
 ```
 
 **Canonical signal** — `$ROOT/.claude/signals/verify-latest.json` (latest only, ≤500 bytes).
 `$ROOT` is the project root, not the shell cwd: a build step may have left you in
-`backend/`, and a signal written there is one the Stop hook and `/lifecycle` never find
-— downstream, indistinguishable from no signal at all.
+`backend/`, and a signal written there is one the gate ladder and `/lifecycle` never find.
 The full schema lives in **docs/SIGNALS.md — do not restate it**. Verify-specific notes:
 `scope` mirrors `$ARGUMENTS`; `first_pass` is computed from `verify.jsonl` history;
 `commit` = HEAD at derivation time (freshness predicate); `reason` names the first
 blocking item (e.g. `3 tests failed`, `acceptance unconfirmed: task-3`).
 
 **History log** — append the same record plus the typed hand-back `failures[]` as one line
-to `.claude/metrics/verify.jsonl` through the ONE tested writer (accountable-writer holds:
-this skill derived the record and calls it from its own Bash). `failures[]` (≤10, ≤4 KB,
-highest-impact first — the twin of `reviews.jsonl` `findings[]`, docs/SIGNALS.md):
+to `.claude/metrics/verify.jsonl` through the ONE tested writer (accountable-writer holds):
 `{"check":"lint|build|test|arch","id":"<test name | file:line>","task_id":"<plan tasks[].id>|null","message":"<≤80 chars>"}`
 — `task_id` from the Step 3 acceptance mapping; `reason` MUST equal `failures[0].message`
-verbatim, so the Stop termination sensor (`tail -3` on `.reason`) and the RED gate rung
-(`failures[].id`) share one key.
+verbatim, so the 3-RED termination sensor (`(.failures[0].id // .reason)`) and RED gate
+rung share one stable key.
 
 ```bash
-_t=$(git rev-parse --show-toplevel 2>/dev/null || echo ""); _r=""; for _p in "${CLAUDE_PLUGIN_ROOT:-}" "${AGY_PLUGIN_ROOT:-}" "$_t" "${_t:+$_t/.agents/plugins/oh-my-agents}" . .agents/plugins/oh-my-agents .. ../.agents/plugins/oh-my-agents "${HOME:+$HOME/.gemini/config/plugins/oh-my-agents}" "${HOME:+$HOME/.gemini/antigravity-cli/config/plugins/oh-my-agents}"; do [ -n "$_p" ] && [ "$_p" != "/" ] && [ -f "$_p/hooks/lib/common.sh" ] && { _r="$_p"; break; }; done; [ -n "$_r" ] && source "$_r/hooks/lib/common.sh" || { echo "ERROR: oh-my-agents common.sh not found" >&2; exit 1; }
+_t=$(git rev-parse --show-toplevel 2>/dev/null || echo ""); _r=""; for _p in "${PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}" "${AGY_PLUGIN_ROOT:-}" "$_t" "${_t:+$_t/.agents/plugins/oh-my-agents}" . .agents/plugins/oh-my-agents .. ../.agents/plugins/oh-my-agents "${HOME:+$HOME/.gemini/config/plugins/oh-my-agents}" "${HOME:+$HOME/.gemini/antigravity-cli/config/plugins/oh-my-agents}"; do [ -n "$_p" ] && [ "$_p" != "/" ] && [ -f "$_p/hooks/lib/common.sh" ] && { _r="$_p"; break; }; done; [ -n "$_r" ] && source "$_r/hooks/lib/common.sh" || { echo "ERROR: oh-my-agents common.sh not found" >&2; exit 1; }
 ROOT=$(harness_root) && ensure_harness_dir "$ROOT" metrics || exit 1
 append_history_record "$ROOT/.claude/metrics" verify.jsonl "$RECORD_JSON"   # validates JSON, flock; LOUD on failure
 ```
 
-Consumers: the SessionStart/Stop gate ladder (RED rung: first ≤3 `failures[].id`),
+Consumers: the SessionStart/PostInvocation/Stop gate ladder (RED rung: first ≤3 `failures[].id`),
 `/lifecycle recover` (`failures[].task_id` names the retry target), recurring-failure
-detection (Step 4), `/harness-dashboard` velocity, and the Stop termination sensor (three
-consecutive RED with the same `reason` ⇒ `/investigate` / `/encode-mistake`, not another
-`/verify`) — so `reason` must be the SAME string for the same failure.
+detection (Step 4), `/harness-dashboard` velocity, and the 3-RED termination sensor (three
+consecutive RED with the same typed key ⇒ isolate root cause in fresh context or `/encode-mistake`,
+never another `/verify`).
 
-**Optional `wtree` stamp (v3.11)**: when gstack's `bin/gstack-wtree` is executable AND both
-ledger dirs are gitignored (`git -C "$ROOT" check-ignore -q .claude/signals/verify-latest.json
-&& git -C "$ROOT" check-ignore -q .claude/metrics/verify.jsonl` — the fingerprint stages
-untracked files, so an un-ignored ledger would move it the moment the signal lands), add
-`"wtree": "$("$GSTACK_PATH/bin/gstack-wtree")"`; otherwise omit the field. `signal_fresh`
-(docs/SIGNALS.md) then accepts a signal whose `commit` moved but whose tree content did not
-(committing exactly what was verified); the commit path stays the permanent gstack-absent
-path. gstack's own verdict layer is NOT read here — `/harness-review` reconciles it (the one
-place it feeds a decision) and gstack `/ship` prints its own review/timeline preflight.
+**Optional `wtree` stamp & read-only `.gstack/e2e.json` context**: `gstack_wtree_stamp "$ROOT"`
+(`hooks/lib/common.sh`) runs `git check-ignore` on both ledger dirs before stamping `"wtree"`,
+so `signal_fresh` accepts a commit whose tree content did not change. If `$ROOT/.gstack/e2e.json`
+(written by gstack's `bin/gstack-e2e-receipt`) exists, print its status as advisory E2E context
+in Step 4 — never fold it into `verify-latest.json`'s `decision` (unless a task's `acceptance`
+command explicitly runs/checks it in Step 3).
 
 ### Step 4: Report Results
 
@@ -202,6 +196,7 @@ Timestamp: [ISO 8601]
 └─────────────────────────────────────────────┘
 
 Overall: RED (1 check failed)
+[If .gstack/e2e.json present: E2E Receipt (advisory): status=<status>, twins=<N>, scenarios=<N>]
 
 Issues Found:
   TEST:
@@ -219,16 +214,17 @@ Plan Acceptance — plan-20260319-auth-feature:
 
 Next Steps:
   [GREEN]  All checks pass. Run /harness-review to complete the cycle.
+           (If UI changed and gstack /qa installed: consider /qa; if API/CLI changed and /digital-twin installed: consider /digital-twin)
   [RED]    Fix failing checks before review.
            Priority: lint → build → test → arch
 
 Recurring Failure Detection (typed — one jq over failures[].id, never prose matching):
   tail -5 .claude/metrics/verify.jsonl | jq -r '.failures[]?.id' | sort | uniq -c | awk '$1>=2'
   ⚠ RECURRING: {id} has failed {N} times across sessions.
-    → If root cause is unclear, run /investigate (gstack) for isolated reproduction.
-    → Then run /encode-mistake "{id} fails due to {pattern}" to create a permanent guardrail.
+    → Isolate root cause in fresh context (or run /qa for live repro), then fix.
+    → Run /encode-mistake "{id} fails due to {pattern}" to create a permanent guardrail.
   [YELLOW] Warnings present. Review before proceeding.
-  [SHIP]   When ready: /ship (gstack) or create PR manually.
+  [SHIP]   When ready (after /harness-review APPROVE): /gstack-ship (gstack) or create PR manually.
 ```
 
 ### Step 5: Confirm a deterministic pass into the plan (if a plan is in scope)

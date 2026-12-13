@@ -102,6 +102,7 @@ fi
 echo ""
 echo "--- Description quality ---"
 
+AGGREGATE_DESC_BYTES=0
 for skill in $EXPECTED_SKILLS; do
     SKILL_FILE="${SKILLS_DIR}/${skill}/SKILL.md"
     [ ! -f "$SKILL_FILE" ] && continue
@@ -110,17 +111,38 @@ for skill in $EXPECTED_SKILLS; do
     # Note: grep -P for Unicode not available on macOS; check for "Aliases:" keyword instead
     assert_contains "i18n: $skill has aliases" "$SKILL_FILE" "Aliases:"
 
-    # Description should be under 500 chars (for context window efficiency)
+    # Description must be <= 220 bytes (Antigravity injects all skill descriptions every turn)
     DESC_LEN=$(grep "^description:" "$SKILL_FILE" | head -1 | wc -c | tr -d ' ')
+    AGGREGATE_DESC_BYTES=$((AGGREGATE_DESC_BYTES + DESC_LEN))
     TOTAL=$((TOTAL + 1))
-    if [ "$DESC_LEN" -le 500 ]; then
+    if [ "$DESC_LEN" -le 220 ]; then
         PASS=$((PASS + 1))
-        echo "PASS: desc-len: $skill ($DESC_LEN chars <= 500)"
+        echo "PASS: desc-len: $skill ($DESC_LEN bytes <= 220)"
     else
         FAIL=$((FAIL + 1))
-        echo "FAIL: desc-len: $skill ($DESC_LEN chars > 500 limit)"
+        echo "FAIL: desc-len: $skill ($DESC_LEN bytes > 220 limit)"
     fi
 done
+
+TOTAL=$((TOTAL + 1))
+if [ "$AGGREGATE_DESC_BYTES" -le 2400 ]; then
+    PASS=$((PASS + 1))
+    echo "PASS: passive-frontmatter: aggregate descriptions ($AGGREGATE_DESC_BYTES bytes <= 2400)"
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: passive-frontmatter: aggregate descriptions ($AGGREGATE_DESC_BYTES bytes > 2400 limit)"
+fi
+
+AGENTS_RULE="${SCRIPT_DIR}/../rules/AGENTS.md"
+TOTAL=$((TOTAL + 1))
+AGENTS_BYTES=$(wc -c < "$AGENTS_RULE" | tr -d ' ')
+if [ "$AGENTS_BYTES" -le 3500 ]; then
+    PASS=$((PASS + 1))
+    echo "PASS: passive-rule: rules/AGENTS.md ($AGENTS_BYTES bytes <= 3500)"
+else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: passive-rule: rules/AGENTS.md ($AGENTS_BYTES bytes > 3500 limit)"
+fi
 
 # --- Structural checks ---
 echo ""
@@ -218,7 +240,7 @@ if [ -f "$AUDIT_WF" ]; then
     # Read-only guarantee: audit/verify agents must use the Explore agentType.
     assert_contains "single-workflow: harness-audit uses Explore agents" "$AUDIT_WF" "agentType: 'Explore'"
     # No delivery orchestration / mutation (SIGNAL-not-ARTIFACT bright line).
-    for forbidden in "git commit" "git push" "/ship" "/land-and-deploy" "/canary"; do
+    for forbidden in "git commit" "git push" "/ship" "/gstack-ship" "/land-and-deploy" "/canary"; do
         TOTAL=$((TOTAL + 1))
         if grep -qF "$forbidden" "$AUDIT_WF" 2>/dev/null; then
             FAIL=$((FAIL + 1)); echo "FAIL: single-workflow no-delivery: harness-audit references '$forbidden'"
@@ -348,7 +370,7 @@ fi
 # Rule declared-artifact: every .claude/metrics|signals basename a hook or skill writes must
 # be declared in docs/INTEGRATION.md (bridge table) or .claude/integration.json bridges —
 # or listed here as write-only-by-design WITH a reason. The failure message IS the rule.
-WRITE_ONLY_BY_DESIGN="investigations.jsonl"   # encode provenance ledger, read only by --from-investigation (declared too)
+WRITE_ONLY_BY_DESIGN=""   # investigations.jsonl retired v3.12.0 (zero write-only ledgers remain)
 TOTAL=$((TOTAL + 1))
 UNDECLARED=""
 for name in $(grep -rhoE '\.claude/(metrics|signals)/[A-Za-z0-9_.*<>{}$-]+\.(json|jsonl)' "${SCRIPT_DIR}/../hooks" "${SCRIPT_DIR}/../skills" 2>/dev/null \
@@ -367,15 +389,12 @@ else
     FAIL=$((FAIL + 1)); echo "FAIL: declared-artifact: undeclared artifact(s):$UNDECLARED — declare the consumer in docs/INTEGRATION.md or add to WRITE_ONLY_BY_DESIGN with a reason"
 fi
 
-# Anti-regression greps: gstack shapes VERIFIED dead at v1.79 (docs/TEAM-DISCUSSION-2026-09-04.md)
-# must not reappear in code or the bridge manifest. Council minutes are history, not surface.
-echo "--- v3.10.0: dead gstack shapes (verified against v1.79 source) ---"
-# v3.11.0 additions: the top-level `*-spec-*.md` glob (gstack /spec archives to projects/<slug>/specs/),
-# and the hook_results / hook_durations / blocked_by sensor (not a PostToolUse input field).
-DEAD_PATTERNS='\$HOME/\.gstack-artifacts-worktree|landing-reports/\*\.json|canary-reports/\*\.json|deploy-reports/\*\.json|\*-learnings-\*\.jsonl|learnings-\*\.jsonl|\.get\(.unresolved.|/find-decisions|-spec-\*\.md|hook_results|hook_durations|blocked_by'
+# Anti-regression greps: gstack shapes VERIFIED dead through v1.111.0.0 must not reappear
+echo "--- v3.10.0 / v3.12.0: dead gstack shapes & retired contracts ---"
+DEAD_PATTERNS='\$HOME/\.gstack-artifacts-worktree|landing-reports/\*\.json|canary-reports/\*\.json|deploy-reports/\*\.json|\*-learnings-\*\.jsonl|learnings-\*\.jsonl|\.get\(.unresolved.|/find-decisions|-spec-\*\.md|hook_results|hook_durations|blocked_by|/cso\b|/investigate\b|confusion\.jsonl|confusion_metrics|investigations\.jsonl|gstack /ship\b|ephemeralMessage'
 for target in "${SCRIPT_DIR}/../skills" "${SCRIPT_DIR}/../hooks" "$INTEGRATION_JSON"; do
     TOTAL=$((TOTAL + 1))
-    HITS=$(grep -rnE "$DEAD_PATTERNS" "$target" 2>/dev/null | grep -vE 'never existed|zero hits|CI-grepped|NEVER existed|has ZERO|never probed|deleted in v3\.1[01]|were deleted|never had a producer|DEPRECATED' || true)
+    HITS=$(grep -rnE "$DEAD_PATTERNS" "$target" 2>/dev/null | grep -vE 'never existed|zero hits|CI-grepped|NEVER existed|has ZERO|never probed|deleted in v3\.1[012]|were deleted|never had a producer|DEPRECATED|cut upstream|cut-skills|retired v3\.12' || true)
     if [ -z "$HITS" ]; then
         PASS=$((PASS + 1)); echo "PASS: no dead gstack shape in $(basename "$target")"
     else
@@ -387,6 +406,13 @@ if ! grep -qE 'landing-reports/\*\.json|canary-reports/\*\.json|deploy-reports/\
     PASS=$((PASS + 1)); echo "PASS: docs/INTEGRATION.md bridge table carries no dead gstack shape"
 else
     FAIL=$((FAIL + 1)); echo "FAIL: docs/INTEGRATION.md still declares a dead gstack shape"
+fi
+TOTAL=$((TOTAL + 1))
+DOC_DRIFT=$(grep -rnE 'hooks/hooks\.json|gstack /ship\b' "${SCRIPT_DIR}/../README.md" "$INTEGRATION_MD" "${SCRIPT_DIR}/../docs/WORKFLOW.md" "${SCRIPT_DIR}/../docs/ARCHITECTURE.md" "$SIGNALS_MD" 2>/dev/null || true)
+if [ -z "$DOC_DRIFT" ]; then
+    PASS=$((PASS + 1)); echo "PASS: core docs free of stale hooks/hooks.json and bare 'gstack /ship'"
+else
+    FAIL=$((FAIL + 1)); echo "FAIL: core doc drift found: $DOC_DRIFT"
 fi
 
 # Anti-bloat citations by kebab-case NAME, never number — scoped to code/tests/workflows
@@ -431,9 +457,9 @@ else
     FAIL=$((FAIL + 1)); echo "FAIL: gstack-sync argument-hint still advertises --metrics"
 fi
 # =============================================
-# v3.11.0 — council work items (docs/TEAM-DISCUSSION-2026-09-11.md)
+# v3.11.0 / v3.12.0 — council work items
 # =============================================
-echo "--- v3.11.0: CI runner, typed hand-backs, computed review decision, freshness, bridges ---"
+echo "--- v3.11.0 / v3.12.0: CI runner, typed hand-backs, computed review decision, freshness, bridges ---"
 CI_YML=$(ls "${SCRIPT_DIR}"/../.github/workflows/*.yml 2>/dev/null | head -1)
 assert_true "ci: a GitHub Actions workflow runs both suites + node --check (the constitution is finally executed)" \
     "[ -n '$CI_YML' ] && grep -q 'tests/test-hooks.sh' '$CI_YML' && grep -q 'tests/test-skills.sh' '$CI_YML' && grep -q 'node --check workflows/harness-audit.js' '$CI_YML'"
@@ -442,18 +468,25 @@ assert_contains "verify: failures[].task_id names the retry target" "$VERIFY_MD"
 assert_contains "verify: reason == failures[0].message (one key for sensor + ladder)" "$VERIFY_MD" 'failures\[0\]'
 assert_contains "SIGNALS: failures[] documented beside findings[]" "$SIGNALS_MD" 'failures\[\]'
 assert_true "verify: prose recurring-failure scan replaced by the typed jq" "! grep -q 'Scan the last 5 entries' '$VERIFY_MD'"
-assert_true "harness-review: decision COMPUTED from findings[], separate Explore judge, no stale native claims" \
+assert_true "harness-review: decision COMPUTED from findings[], separate blind judge, no stale native claims" \
     "! grep -q 'pick one' '$REVIEW_MD' && grep -qi 'computed' '$REVIEW_MD' && ! grep -q 'runs in THIS context' '$REVIEW_MD' && ! grep -q 'run behavior' '$REVIEW_MD' && ! grep -q 'Skill tool' '$REVIEW_MD'"
 assert_contains "harness-review: reads gstack's typed findings tolerantly" "$REVIEW_MD" '\.findings // \[\]'
 assert_contains "SIGNALS: signal_fresh is the ONE freshness predicate" "$SIGNALS_MD" "signal_fresh"
-assert_contains "verify: wtree stamp gated on git check-ignore" "$VERIFY_MD" "check-ignore"
+assert_true "verify: wtree stamp delegated to gstack_wtree_stamp (gated on git check-ignore in common.sh)" \
+    "grep -q 'gstack_wtree_stamp' '$VERIFY_MD' && grep -q 'check-ignore' '$COMMON_SH'"
 assert_contains "harness-init: ledger dirs gitignored (signals)" "${SKILLS_DIR}/harness-init/SKILL.md" '\.claude/signals/'
 assert_contains "harness-init: ledger dirs gitignored (metrics)" "${SKILLS_DIR}/harness-init/SKILL.md" '\.claude/metrics/'
 assert_true "common.sh: no in-tree copy of gstack's write-tree fingerprint recipe" "! grep -q 'write-tree' '$COMMON_SH'"
 assert_contains "spec-to-task: reads the /spec archive by spec_branch" "${SKILLS_DIR}/spec-to-task/SKILL.md" "spec_branch"
 assert_contains "spec-to-task: specs/ archive path" "${SKILLS_DIR}/spec-to-task/SKILL.md" "specs/"
-assert_true "integration.json: gstack re-pinned 1.84.1.0, allow-list bindings, /open-gstack-browser, /guard owned" \
-    "grep -q '\"version\": \"1.84.1.0\"' '$INTEGRATION_JSON' && ! grep -q '/connect-chrome' '$INTEGRATION_JSON' && grep -q '/open-gstack-browser' '$INTEGRATION_JSON' && grep -q '\"/guard\"' '$INTEGRATION_JSON' && grep -qi 'allow-list' '$INTEGRATION_JSON'"
+assert_true "integration.json: gstack re-pinned 1.111.0.0, Core-10 + opt-in packs, /gstack-ship, e2e.json, gstack-review-read" \
+    "grep -q '\"version\": \"1.111.0.0\"' '$INTEGRATION_JSON' && ! grep -q '/connect-chrome' '$INTEGRATION_JSON' && grep -q '/gstack-ship' '$INTEGRATION_JSON' && grep -q 'gstack_core' '$INTEGRATION_JSON' && grep -q 'gstack_opt_in' '$INTEGRATION_JSON' && grep -q 'gstack_e2e_receipt' '$INTEGRATION_JSON' && grep -q 'gstack-review-read' '$INTEGRATION_JSON' && grep -qi 'allow-list' '$INTEGRATION_JSON'"
+assert_true "manifests: plugin.json, .claude-plugin/plugin.json, and .claude/integration.json share version 3.12.0" \
+    "python3 -c 'import json; p1=json.load(open(\"${SCRIPT_DIR}/../plugin.json\"))[\"version\"]; p2=json.load(open(\"${SCRIPT_DIR}/../.claude-plugin/plugin.json\"))[\"version\"]; p3=json.load(open(\"${INTEGRATION_JSON}\"))[\"harness\"][\"version\"]; assert p1==p2==p3==\"3.12.0\", (p1,p2,p3)'"
+for sk in arch-guard encode-mistake gstack-sync harness-init spec-to-task; do
+    assert_true "allowed-tools: $sk includes Antigravity write_file and edit_file" \
+        "grep -q '^allowed-tools:.*write_file' '${SKILLS_DIR}/${sk}/SKILL.md' && grep -q '^allowed-tools:.*edit_file' '${SKILLS_DIR}/${sk}/SKILL.md'"
+done
 assert_true "verify: confirms a deterministic pass (no blanket prohibition; CMDISH + failing_tests + ONE plan write)" \
     "! grep -q 'Do NOT mark individual tasks done' '$VERIFY_MD' && grep -q 'CMDISH' '$VERIFY_MD' && grep -q 'failing_tests' '$VERIFY_MD' && grep -q 'ONE plan' '$VERIFY_MD'"
 assert_contains "spec-to-task: defaults to a new plan when a spec is given" "${SKILLS_DIR}/spec-to-task/SKILL.md" "ARGUMENTS.*non-empty"

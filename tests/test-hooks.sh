@@ -457,17 +457,28 @@ assert_output "plan-validation: completion nudge fires when all tasks done + pla
     '{"tool_input":{"file_path":"docs/exec-plans/active/p.json","content":"{\"id\":\"plan-x\",\"status\":\"active\",\"tasks\":[{\"id\":\"t-1\",\"status\":\"done\",\"acceptance\":\"run-tests\",\"context_files\":[\"a\"],\"failing_tests\":[\"t\"]}]}"}}' \
     "next: /verify --plan plan-x" "yes"
 
-# Suppression: a FRESH GREEN verify signal newer than the plan file suppresses the nudge
+# Suppression: a FRESH GREEN verify signal at HEAD suppresses the nudge; stale commit does NOT
 NUDGE_TMP=$(mktemp -d)
+(cd "$NUDGE_TMP" && git init -q . && GIT_Q commit -q --allow-empty -m init)
+NUDGE_SHA=$(git -C "$NUDGE_TMP" rev-parse HEAD)
 mkdir -p "$NUDGE_TMP/docs/exec-plans/active" "$NUDGE_TMP/.claude/signals"
 printf '%s' '{"id":"plan-x","status":"active","tasks":[{"id":"t-1","status":"done","acceptance":"run-tests","context_files":["a"],"failing_tests":["t"]}]}' \
     > "$NUDGE_TMP/docs/exec-plans/active/p.json"
 sleep 0.01 2>/dev/null || sleep 1
-printf '%s' '{"schema_version":1,"decision":"GREEN"}' > "$NUDGE_TMP/.claude/signals/verify-latest.json"
-assert_output "plan-validation: completion nudge suppressed by fresh GREEN" \
+printf '{"schema_version":1,"decision":"GREEN","commit":"%s"}' "$NUDGE_SHA" > "$NUDGE_TMP/.claude/signals/verify-latest.json"
+assert_output "plan-validation: completion nudge suppressed by fresh GREEN at HEAD" \
     "plan-validation-check.sh" \
     "{\"cwd\":\"$NUDGE_TMP\",\"tool_input\":{\"file_path\":\"$NUDGE_TMP/docs/exec-plans/active/p.json\",\"content\":\"{\\\"id\\\":\\\"plan-x\\\",\\\"status\\\":\\\"active\\\",\\\"tasks\\\":[{\\\"id\\\":\\\"t-1\\\",\\\"status\\\":\\\"done\\\",\\\"acceptance\\\":\\\"run-tests\\\",\\\"context_files\\\":[\\\"a\\\"],\\\"failing_tests\\\":[\\\"t\\\"]}]}\"}}" \
     "next: /verify" "no"
+printf '{"schema_version":1,"decision":"GREEN","commit":"stale-commit-sha"}' > "$NUDGE_TMP/.claude/signals/verify-latest.json"
+assert_output "plan-validation: stale-commit GREEN does NOT suppress completion nudge" \
+    "plan-validation-check.sh" \
+    "{\"cwd\":\"$NUDGE_TMP\",\"tool_input\":{\"file_path\":\"$NUDGE_TMP/docs/exec-plans/active/p.json\",\"content\":\"{\\\"id\\\":\\\"plan-x\\\",\\\"status\\\":\\\"active\\\",\\\"tasks\\\":[{\\\"id\\\":\\\"t-1\\\",\\\"status\\\":\\\"done\\\",\\\"acceptance\\\":\\\"run-tests\\\",\\\"context_files\\\":[\\\"a\\\"],\\\"failing_tests\\\":[\\\"t\\\"]}]}\"}}" \
+    "next: /verify --plan plan-x" "yes"
+assert_output "plan-validation: kind=bugfix skips missing failing_tests nudge" \
+    "plan-validation-check.sh" \
+    '{"tool_input":{"file_path":"docs/exec-plans/active/p.json","content":"{\"id\":\"p\",\"kind\":\"bugfix\",\"status\":\"active\",\"tasks\":[{\"id\":\"t-1\",\"status\":\"in-progress\",\"layer\":\"service\",\"acceptance\":\"pytest tests/\",\"context_files\":[\"src/a.py\"]}]}"}}' \
+    "missing failing_tests" "no"
 rm -rf "$NUDGE_TMP"
 
 # --- v3.9.0: gate-state nudge (doc-drift-check, Stop hook) ---
@@ -482,15 +493,15 @@ if command -v jq >/dev/null 2>&1; then
 
     printf '{"schema_version":1,"decision":"APPROVE","commit":"%s"}' "$HEAD_SHA" \
         > "$GATE_TMP/.claude/signals/review-latest.json"
-    # v3.11.0: APPROVE alone never names the irreversible step — the rung IS the pre-ship check
-    assert_output "doc-drift: APPROVE without a GREEN verify at HEAD names /verify, not /ship" \
+    # v3.11.0+: APPROVE alone never names the irreversible step — the rung IS the pre-ship check
+    assert_output "doc-drift: APPROVE without a GREEN verify at HEAD names /verify, not /gstack-ship" \
         "doc-drift-check.sh" \
         "{\"hook_event_name\":\"Stop\",\"cwd\":\"$GATE_TMP\"}" \
         "verify is not GREEN at HEAD" "yes"
-    assert_output "doc-drift: APPROVE without a GREEN verify never says /ship" \
+    assert_output "doc-drift: APPROVE without a GREEN verify never says /gstack-ship or /ship" \
         "doc-drift-check.sh" \
         "{\"hook_event_name\":\"Stop\",\"cwd\":\"$GATE_TMP\"}" \
-        "/ship" "no"
+        "/gstack-ship|/ship" "no"
     printf '{"schema_version":1,"decision":"GREEN","commit":"%s"}' "$HEAD_SHA" \
         > "$GATE_TMP/.claude/signals/verify-latest.json"
     assert_output "doc-drift: GREEN + APPROVE at HEAD on a clean tree ⇒ SHIP GATE: pass" \
@@ -772,9 +783,9 @@ if command -v jq >/dev/null 2>&1; then
     # dirty tree at the APPROVE advance point (our own .claude/ state never counts as dirt)
     printf '{"schema_version":1,"decision":"GREEN","commit":"%s"}' "$DD_SHA" > "$DD_TMP/.claude/signals/verify-latest.json"
     printf '{"schema_version":1,"decision":"APPROVE","commit":"%s"}' "$DD_SHA" > "$DD_TMP/.claude/signals/review-latest.json"
-    assert_output "doc-drift Stop: GREEN + APPROVE on a clean tree (only .claude/ untracked) nudges /ship" \
+    assert_output "doc-drift Stop: GREEN + APPROVE on a clean tree (only .claude/ untracked) nudges /gstack-ship" \
         "doc-drift-check.sh" "{\"hook_event_name\":\"Stop\",\"cwd\":\"$DD_TMP\"}" \
-        "next: gstack /ship" "yes"
+        "next: gstack /gstack-ship" "yes"
     printf 'x=1\n' > "$DD_TMP/new-source.py"
     assert_output "doc-drift Stop: APPROVE with an untracked source file WARNs instead" \
         "doc-drift-check.sh" "{\"hook_event_name\":\"Stop\",\"cwd\":\"$DD_TMP\"}" \
@@ -792,19 +803,18 @@ else
     echo "SKIP: v3.10.0 doc-drift tests (jq not installed; hook degrades silently)"
 fi
 
-echo "--- v3.11.0: hook latency budget (rule hook-latency-budget) — SECONDS ---"
-# Hook `timeout` is in SECONDS (hooks reference: "Seconds before canceling … Defaults: 600").
-# Through v3.10 every value was written in milliseconds (10000 = 2.8 hours), so the platform
-# enforced no useful ceiling. Ceilings: PreToolUse 10, PostToolUse 5, Stop 8, SessionStart 3;
-# the ≤60 tripwire catches a unit regression on its own.
-assert_true "hooks.json: every timeout within its event ceiling, in seconds (≤60 tripwire)" python3 -c '
+echo "--- v3.11.0 / v3.12.0: hook latency budget (rule hook-latency-budget) — SECONDS ---"
+# Dynamically read ceilings from .claude/integration.json policies.hook_latency_budget (no hardcoded drift)
+assert_true "hooks.json: every timeout within its .claude/integration.json ceiling, in seconds (≤60 tripwire)" python3 -c '
 import json
-cap={"PreToolUse":15,"PostToolUse":10,"Stop":15,"SessionStart":10,"PreInvocation":10,"PostInvocation":15}
+integ = json.load(open("'"$HOOKS_DIR"'/../.claude/integration.json"))
+budget = integ["policies"]["hook_latency_budget"]
+cap = {k[:-2]: v for k, v in budget.items() if k.endswith("_s")}
 h=json.load(open("'"$HOOKS_DIR"'/../.claude-plugin/hooks.json"))["hooks"]
-bad=[(ev,x["command"],x["timeout"]) for ev,es in h.items() for e in es for x in e["hooks"] if x.get("timeout",0)>cap.get(ev,0) or x.get("timeout",0)>60]
+bad=[(ev,x["command"],x["timeout"],cap.get(ev,0)) for ev,es in h.items() for e in es for x in e["hooks"] if x.get("timeout",0)>cap.get(ev,0) or x.get("timeout",0)>60]
 assert not bad, bad
 ah=json.load(open("'"$HOOKS_DIR"'/../hooks.json"))["oh-my-agents"]
-abad=[(ev,x["command"],x["timeout"]) for ev,es in ah.items() for e in es for x in (e["hooks"] if isinstance(e,dict) and "hooks" in e else [e]) if x.get("timeout",0)>cap.get(ev,0) or x.get("timeout",0)>60]
+abad=[(ev,x["command"],x["timeout"],cap.get(ev,0)) for ev,es in ah.items() for e in es for x in (e["hooks"] if isinstance(e,dict) and "hooks" in e else [e]) if x.get("timeout",0)>cap.get(ev,0) or x.get("timeout",0)>60]
 assert not abad, abad'
 # The three BLOCKING PreToolUse gates fail OPEN at their ceiling (a timed-out command hook
 # lets the tool call continue), so they must finish far inside it: no git/find, and < 2 s on
@@ -825,7 +835,7 @@ assert_true "hooks.json: session-metrics.sh has no Bash-matcher registration (v3
 assert_true "hooks: no hook parses the undocumented hook_results field" \
     bash -c "! grep -hvE '^[[:space:]]*#' '$HOOKS_DIR'/*.sh | grep -qE 'hook_results|hook_durations|blocked_by'"
 assert_true "hooks.json: doc-drift-check bound to SessionStart" \
-    bash -c "python3 -c 'import json; h=json.load(open(\"$HOOKS_DIR/../.claude-plugin/hooks.json\"))[\"hooks\"]; ah=json.load(open(\"$HOOKS_DIR/../hooks.json\"))[\"oh-my-agents\"]; assert any(x[\"command\"].endswith(\"doc-drift-check.sh\") for e in h[\"SessionStart\"] for x in e[\"hooks\"]); assert any(x[\"command\"].endswith(\"doc-drift-check.sh\") for x in ah[\"SessionStart\"])'"
+    bash -c "python3 -c 'import json; h=json.load(open(\"$HOOKS_DIR/../.claude-plugin/hooks.json\"))[\"hooks\"]; ah=json.load(open(\"$HOOKS_DIR/../hooks.json\"))[\"oh-my-agents\"]; assert any(\"doc-drift-check.sh\" in x[\"command\"] for e in h[\"SessionStart\"] for x in e[\"hooks\"]); assert any(\"doc-drift-check.sh\" in x[\"command\"] for x in ah[\"SessionStart\"])'"
 
 
 # =============================================
@@ -878,7 +888,7 @@ assert_true "producers may stamp wtree only when the ledger dirs are gitignored 
     bash -c "cd '$SF_TMP' && git check-ignore -q .claude/signals/review-latest.json && git check-ignore -q .claude/metrics/verify.jsonl"
 rm -rf "$SF_TMP"
 
-echo "--- v3.11.0: gate ladder rungs (SessionStart = model, Stop = human) ---"
+echo "--- v3.11.0 / v3.12.0: gate ladder rungs (SessionStart = model, Stop = human) ---"
 
 if command -v jq >/dev/null 2>&1; then
     GL=$(mktemp -d)
@@ -888,19 +898,32 @@ if command -v jq >/dev/null 2>&1; then
     gl_ss() { printf '%s' "{\"hook_event_name\":\"SessionStart\",\"cwd\":\"$GL\"}" | bash "$HOOKS_DIR/doc-drift-check.sh" 2>/dev/null || true; }
     gl_stop() { printf '%s' "{\"hook_event_name\":\"Stop\",\"cwd\":\"$GL\"}" | bash "$HOOKS_DIR/doc-drift-check.sh" 2>/dev/null || true; }
 
-    # RED verify + NEWER fresh APPROVE review: the pre-WI-05 bug named /ship; now it names /verify with the first failure
+    # RED verify + NEWER fresh APPROVE review: fresh RED wins immediately, never names /gstack-ship or /ship
     printf '{"schema_version":1,"decision":"RED","commit":"%s","reason":"3 tests failed"}' "$GL_SHA" > "$GL/.claude/signals/verify-latest.json"
     printf '%s\n' '{"decision":"RED","reason":"3 tests failed","failures":[{"check":"test","id":"test_auth_login","task_id":"task-2","message":"3 tests failed"}]}' > "$GL/.claude/metrics/verify.jsonl"
     sleep 0.01 2>/dev/null || sleep 1
     printf '{"schema_version":1,"decision":"APPROVE","commit":"%s"}' "$GL_SHA" > "$GL/.claude/signals/review-latest.json"
     OUT=$(gl_stop)
-    assert_true "ladder: fresh RED + newer fresh APPROVE ⇒ 'verify is not GREEN at HEAD', never /ship" \
-        bash -c "printf '%s' \"\$1\" | grep -q 'verify is not GREEN at HEAD' && ! printf '%s' \"\$1\" | grep -q '/ship'" _ "$OUT"
+    assert_true "ladder: fresh RED + newer fresh APPROVE ⇒ names verify RED & never /gstack-ship or /ship" \
+        bash -c "printf '%s' \"\$1\" | grep -qE 'verify RED|verify is not GREEN at HEAD' && ! printf '%s' \"\$1\" | grep -qE '/gstack-ship|/ship'" _ "$OUT"
     assert_true "ladder: that rung carries failures[0].id from verify.jsonl" \
         bash -c "printf '%s' \"\$1\" | grep -q 'test_auth_login'" _ "$OUT"
 
+    # v3.12.0 precedence: fresh RED + STALE review ⇒ names verify RED + failures[0].id (NOT stale review WARN!)
+    printf '{"schema_version":1,"decision":"APPROVE","commit":"old-sha"}' > "$GL/.claude/signals/review-latest.json"
+    OUT=$(gl_stop)
+    assert_true "v3.12.0 ladder precedence: fresh RED + stale review ⇒ names verify RED (not stale review WARN)" \
+        bash -c "printf '%s' \"\$1\" | grep -q 'verify RED' && printf '%s' \"\$1\" | grep -q 'test_auth_login' && ! printf '%s' \"\$1\" | grep -q 'is stale'" _ "$OUT"
+
+    # v3.12.0 precedence: fresh GREEN + STALE review ⇒ names /harness-review (supersedes stale review!)
+    printf '{"schema_version":1,"decision":"GREEN","commit":"%s"}' "$GL_SHA" > "$GL/.claude/signals/verify-latest.json"
+    OUT=$(gl_stop)
+    assert_true "v3.12.0 ladder precedence: fresh GREEN + stale review ⇒ next: /harness-review" \
+        bash -c "printf '%s' \"\$1\" | grep -q 'next: /harness-review' && ! printf '%s' \"\$1\" | grep -q 'is stale'" _ "$OUT"
+
     # RED alone (no newer review) at SessionStart: additionalContext starts with Gate state + failures[0].id
     rm -f "$GL/.claude/signals/review-latest.json"
+    printf '{"schema_version":1,"decision":"RED","commit":"%s","reason":"3 tests failed"}' "$GL_SHA" > "$GL/.claude/signals/verify-latest.json"
     OUT=$(gl_ss)
     assert_true "ladder: fresh RED ⇒ SessionStart additionalContext starts with 'Gate state:' and names failures[0].id" \
         bash -c "printf '%s' \"\$1\" | python3 -c 'import json,sys; c=json.load(sys.stdin)[\"hookSpecificOutput\"][\"additionalContext\"]; assert c.startswith(\"Gate state: verify RED\") and \"test_auth_login\" in c'" _ "$OUT"
@@ -911,29 +934,43 @@ if command -v jq >/dev/null 2>&1; then
     assert_true "ladder: stale RED ⇒ 'is stale' and no failure id" \
         bash -c "printf '%s' \"\$1\" | grep -q 'is stale' && ! printf '%s' \"\$1\" | grep -q 'test_auth_login'" _ "$OUT"
 
-    # REQUEST_CHANGES with typed findings[]: first fixes reach the model at SessionStart, the human at Stop
+    # REQUEST_CHANGES with typed findings[]: first fingerprint (fix) pairs reach model at SessionStart & human at Stop
     printf '{"schema_version":1,"decision":"GREEN","commit":"%s"}' "$GL_SHA" > "$GL/.claude/signals/verify-latest.json"
     sleep 0.01 2>/dev/null || sleep 1
     printf '{"schema_version":1,"decision":"REQUEST_CHANGES","commit":"%s"}' "$GL_SHA" > "$GL/.claude/signals/review-latest.json"
     printf '%s\n' '{"decision":"REQUEST_CHANGES","findings":[{"fingerprint":"src/a.ts:42:slop","severity":"P0","tag":"[HARNESS]","fix":"dedupe"}]}' > "$GL/.claude/metrics/reviews.jsonl"
     OUT=$(gl_ss)
-    assert_true "ladder: REQUEST_CHANGES ⇒ SessionStart names findings[0].fingerprint" \
-        bash -c "printf '%s' \"\$1\" | python3 -c 'import json,sys; c=json.load(sys.stdin)[\"hookSpecificOutput\"][\"additionalContext\"]; assert c.startswith(\"Gate state: review REQUEST_CHANGES\") and \"src/a.ts:42:slop\" in c'" _ "$OUT"
+    assert_true "ladder: REQUEST_CHANGES ⇒ SessionStart names findings[0].fingerprint and fix" \
+        bash -c "printf '%s' \"\$1\" | python3 -c 'import json,sys; c=json.load(sys.stdin)[\"hookSpecificOutput\"][\"additionalContext\"]; assert c.startswith(\"Gate state: review REQUEST_CHANGES\") and \"src/a.ts:42:slop (dedupe)\" in c'" _ "$OUT"
     OUT=$(gl_stop)
-    assert_true "ladder: REQUEST_CHANGES at Stop ⇒ systemMessage present, no hookSpecificOutput" \
-        bash -c "printf '%s' \"\$1\" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert \"src/a.ts:42:slop\" in d[\"systemMessage\"] and \"hookSpecificOutput\" not in d'" _ "$OUT"
+    assert_true "ladder: REQUEST_CHANGES at Stop ⇒ systemMessage present with fix, no hookSpecificOutput" \
+        bash -c "printf '%s' \"\$1\" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert \"src/a.ts:42:slop (dedupe)\" in d[\"systemMessage\"] and \"hookSpecificOutput\" not in d'" _ "$OUT"
 
     # hard NEEDS_HUMAN: no automated step named
     printf '{"schema_version":1,"decision":"NEEDS_HUMAN","needs_human_kind":"arch-ambiguity","commit":"%s"}' "$GL_SHA" > "$GL/.claude/signals/review-latest.json"
     OUT=$(gl_stop)
-    assert_true "ladder: NEEDS_HUMAN (arch-ambiguity) ⇒ 'human decision required', no /harness-review or /ship" \
-        bash -c "printf '%s' \"\$1\" | grep -q 'human decision required' && ! printf '%s' \"\$1\" | grep -qE '/harness-review|/ship'" _ "$OUT"
+    assert_true "ladder: NEEDS_HUMAN (arch-ambiguity) ⇒ 'human decision required', no /harness-review or /gstack-ship" \
+        bash -c "printf '%s' \"\$1\" | grep -q 'human decision required' && ! printf '%s' \"\$1\" | grep -qE '/harness-review|/gstack-ship|/ship'" _ "$OUT"
 
     # YELLOW
     rm -f "$GL/.claude/signals/review-latest.json"
     printf '{"schema_version":1,"decision":"YELLOW","commit":"%s","reason":"acceptance unconfirmed: task-3"}' "$GL_SHA" > "$GL/.claude/signals/verify-latest.json"
     assert_output "ladder: fresh YELLOW ⇒ confirm or fix, then /verify" \
         "doc-drift-check.sh" "{\"hook_event_name\":\"Stop\",\"cwd\":\"$GL\"}" "verify YELLOW (acceptance unconfirmed: task-3)" "yes"
+
+    # v3.12.0: typed 3-RED non-convergence sensor on BOTH SessionStart and Stop (matches failures[0].id even if reason varies)
+    printf '{"schema_version":1,"decision":"RED","commit":"%s","reason":"attempt 3"}' "$GL_SHA" > "$GL/.claude/signals/verify-latest.json"
+    printf '%s\n' \
+        '{"decision":"RED","reason":"attempt 1","failures":[{"check":"test","id":"test_stuck_case","message":"attempt 1"}]}' \
+        '{"decision":"RED","reason":"attempt 2","failures":[{"check":"test","id":"test_stuck_case","message":"attempt 2"}]}' \
+        '{"decision":"RED","reason":"attempt 3","failures":[{"check":"test","id":"test_stuck_case","message":"attempt 3"}]}' \
+        > "$GL/.claude/metrics/verify.jsonl"
+    OUT_SS=$(gl_ss)
+    OUT_ST=$(gl_stop)
+    assert_true "v3.12.0 3-RED sensor: fires on SessionStart by typed failures[0].id, <=220 chars, no /investigate" \
+        bash -c "printf '%s' \"\$1\" | python3 -c 'import json,sys; c=json.load(sys.stdin)[\"hookSpecificOutput\"][\"additionalContext\"]; assert \"not converging\" in c and \"test_stuck_case\" in c and \"/encode-mistake\" in c and \"/investigate\" not in c and len(c) <= 220, c'" _ "$OUT_SS"
+    assert_true "v3.12.0 3-RED sensor: fires on Stop by typed failures[0].id, no /investigate" \
+        bash -c "printf '%s' \"\$1\" | python3 -c 'import json,sys; m=json.load(sys.stdin)[\"systemMessage\"]; assert \"not converging\" in m and \"test_stuck_case\" in m and \"/investigate\" not in m, m'" _ "$OUT_ST"
 
     # plan rung: active plan with in-progress work and no verify at HEAD ⇒ /verify --plan <id>
     rm -f "$GL/.claude/signals/"* "$GL/.claude/metrics/"*
@@ -947,8 +984,45 @@ if command -v jq >/dev/null 2>&1; then
         "doc-drift-check.sh" "{\"hook_event_name\":\"SessionStart\",\"cwd\":\"$GL\"}" "/verify --plan" "no"
     rm -rf "$GL"
 else
-    echo "SKIP: v3.11.0 ladder tests (jq not installed; hook degrades silently)"
+    echo "SKIP: v3.11.0/v3.12.0 ladder tests (jq not installed; hook degrades silently)"
 fi
+
+echo "--- v3.12.0: cross-host detect_gstack(), gstack_has_skill(), gstack_wtree_stamp() ---"
+GH_TMP=$(mktemp -d)
+mkdir -p "$GH_TMP/src-gstack/bin" "$GH_TMP/src-gstack/review" "$GH_TMP/src-gstack/gstack-ship"
+printf '1.111.0.0\n' > "$GH_TMP/src-gstack/VERSION"
+printf '# review\n' > "$GH_TMP/src-gstack/review/SKILL.md"
+printf '# gstack-ship\n' > "$GH_TMP/src-gstack/gstack-ship/SKILL.md"
+printf '#!/bin/sh\necho WT123\n' > "$GH_TMP/src-gstack/bin/gstack-wtree"
+chmod +x "$GH_TMP/src-gstack/bin/gstack-wtree"
+# --host agy symlink with sibling gstack-ship dir (verifies _is_gstack_root disambiguation)
+mkdir -p "$GH_TMP/home-agy/.gemini/antigravity-cli/skills/gstack-ship"
+ln -s "$GH_TMP/src-gstack" "$GH_TMP/home-agy/.gemini/antigravity-cli/skills/gstack"
+assert_true "detect_gstack: resolves --host agy symlink & ignores sibling gstack-ship dir" \
+    bash -c "HOME='$GH_TMP/home-agy' bash -c 'source \"$COMMON_SH\"; detect_gstack && [ \"\$GSTACK_PATH\" = \"$GH_TMP/home-agy/.gemini/antigravity-cli/skills/gstack\" ]'"
+# --host gemini
+mkdir -p "$GH_TMP/home-gem/.gemini/skills"
+ln -s "$GH_TMP/src-gstack" "$GH_TMP/home-gem/.gemini/skills/gstack"
+assert_true "detect_gstack: resolves --host gemini symlink" \
+    bash -c "HOME='$GH_TMP/home-gem' bash -c 'source \"$COMMON_SH\"; detect_gstack && [ \"\$GSTACK_PATH\" = \"$GH_TMP/home-gem/.gemini/skills/gstack\" ]'"
+# workspace .agents/skills/gstack
+mkdir -p "$GH_TMP/ws/.agents/skills"
+(cd "$GH_TMP/ws" && git init -q . && GIT_Q commit -q --allow-empty -m init)
+ln -s "$GH_TMP/src-gstack" "$GH_TMP/ws/.agents/skills/gstack"
+assert_true "detect_gstack: resolves workspace .agents/skills/gstack" \
+    bash -c "cd '$GH_TMP/ws' && HOME='$GH_TMP/empty-home' bash -c 'source \"$COMMON_SH\"; detect_gstack && [ \"\$GSTACK_PATH\" = \"$GH_TMP/ws/.agents/skills/gstack\" ]'"
+# gstack_has_skill: present Core-10 vs absent opt-in pack
+assert_true "gstack_has_skill: detects installed Core-10 skill and rejects uninstalled opt-in pack" \
+    bash -c "source '$COMMON_SH'; GSTACK_PATH='$GH_TMP/src-gstack'; gstack_has_skill review && gstack_has_skill /gstack-ship && ! gstack_has_skill codex"
+# gstack_wtree_stamp: requires git check-ignore on ledger dirs
+mkdir -p "$GH_TMP/repo"
+(cd "$GH_TMP/repo" && git init -q . && GIT_Q commit -q --allow-empty -m init)
+assert_true "gstack_wtree_stamp: refuses stamp when .claude/signals & .claude/metrics are NOT gitignored" \
+    bash -c "source '$COMMON_SH'; GSTACK_PATH='$GH_TMP/src-gstack'; [ -z \"\$(gstack_wtree_stamp '$GH_TMP/repo')\" ]"
+printf '.claude/signals/\n.claude/metrics/\n' > "$GH_TMP/repo/.gitignore"
+assert_true "gstack_wtree_stamp: returns live wtree when ledger dirs ARE gitignored" \
+    bash -c "source '$COMMON_SH'; GSTACK_PATH='$GH_TMP/src-gstack'; [ \"\$(gstack_wtree_stamp '$GH_TMP/repo')\" = 'WT123' ]"
+rm -rf "$GH_TMP"
 
 echo "--- v3.11.0: idle Stop skips the repo walk (observable find shim) ---"
 IW=$(mktemp -d)

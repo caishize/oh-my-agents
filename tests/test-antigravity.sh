@@ -85,7 +85,7 @@ assert p.get("logo") == "assets/logo.svg" and os.path.isfile(os.path.join(repo_r
 assert isinstance(p.get("suggestedPrompts"), list) and 1 <= len(p["suggestedPrompts"]) <= 3
 ' "$REPO_ROOT/plugin.json"
 
-assert_true "manifest: root hooks.json uses Antigravity named-hook map and matches native + docs tools" python3 -c '
+assert_true "manifest: root hooks.json uses Antigravity named-hook map, coalesced PreToolUse, no dead Stop" python3 -c '
 import json, sys
 h = json.load(open(sys.argv[1]))
 assert "hooks" not in h, "root hooks.json must not use legacy top-level hooks key"
@@ -93,11 +93,15 @@ spec = h["oh-my-agents"]
 assert isinstance(spec["SessionStart"], list) and "command" in spec["SessionStart"][0]
 assert isinstance(spec["PreInvocation"], list) and "command" in spec["PreInvocation"][0]
 assert isinstance(spec["PostInvocation"], list) and "command" in spec["PostInvocation"][0]
-assert isinstance(spec["Stop"], list) and "command" in spec["Stop"][0]
+assert "Stop" not in spec, "dead no-op Stop hook must not be registered in root hooks.json"
 expected_edit_matcher = "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content"
-pre_matchers = {g["matcher"] for g in spec["PreToolUse"]}
-assert expected_edit_matcher in pre_matchers
-assert "run_command" in pre_matchers
+pre_by_matcher = {g["matcher"]: g["hooks"] for g in spec["PreToolUse"]}
+assert expected_edit_matcher in pre_by_matcher
+assert len(pre_by_matcher[expected_edit_matcher]) == 1, "edit PreToolUse hooks must be coalesced into 1 handler"
+edit_cmd = pre_by_matcher[expected_edit_matcher][0]["command"]
+for sc in ("arch-check.sh", "safety-check.sh", "plan-validation-check.sh"):
+    assert sc in edit_cmd, f"missing {sc} in coalesced edit PreToolUse: {edit_cmd}"
+assert "run_command" in pre_by_matcher
 post_matchers = {g["matcher"] for g in spec["PostToolUse"]}
 assert expected_edit_matcher in post_matchers
 for ev, entries in spec.items():
@@ -364,11 +368,15 @@ run_adapter PostToolUse \
     session-metrics.sh plan-validation-check.sh >/dev/null
 PRE_INV_1=$(run_adapter PreInvocation "{\"conversationId\":\"conv-plan-adv-1\",\"workspacePaths\":[\"$PLAN_WS\"]}")
 PRE_INV_2=$(run_adapter PreInvocation "{\"conversationId\":\"conv-plan-adv-1\",\"workspacePaths\":[\"$PLAN_WS\"]}")
-assert_true "plan-validation: PostToolUse queues guidance and PreInvocation delivers ephemeralMessage once" python3 -c '
+assert_true "plan-validation: PostToolUse queues guidance and PreInvocation delivers systemMessage once (no metadata)" python3 -c '
 import json, sys
 first = json.loads(sys.argv[1])
 second = json.loads(sys.argv[2])
-msg = first["injectSteps"][0]["ephemeralMessage"]
+step = first["injectSteps"][0]
+assert "ephemeralMessage" not in step, f"deprecated ephemeralMessage emitted: {step}"
+sm = step["systemMessage"]
+assert "metadata" not in sm, f"metadata must be omitted for agy 1.4.12 compatibility: {sm}"
+msg = sm["systemMessage"]
 assert "Plan handoff checklist" in msg and "task t-2 [in-progress]: missing acceptance" in msg, msg
 assert first.get("terminationBehavior", "") == ""
 assert second == {}, f"expected empty second PreInvocation, got {second}"
@@ -723,19 +731,27 @@ mkdir -p "$FAKE_HOME/.gemini/config/plugins/oh-my-agents"
 cp -r "$REPO_ROOT/hooks" "$REPO_ROOT/.claude" "$FAKE_HOME/.gemini/config/plugins/oh-my-agents/"
 
 DISC_OUT=$(cd "$FAKE_PROJ" && env -i HOME="$FAKE_HOME" PATH="$PATH" bash -c '
-_t=$(git rev-parse --show-toplevel 2>/dev/null || echo ""); _r=""; for _p in "${CLAUDE_PLUGIN_ROOT:-}" "${AGY_PLUGIN_ROOT:-}" "$_t" "${_t:+$_t/.agents/plugins/oh-my-agents}" . .agents/plugins/oh-my-agents .. ../.agents/plugins/oh-my-agents "${HOME:+$HOME/.gemini/config/plugins/oh-my-agents}" "${HOME:+$HOME/.gemini/antigravity-cli/config/plugins/oh-my-agents}"; do [ -n "$_p" ] && [ "$_p" != "/" ] && [ -f "$_p/hooks/lib/common.sh" ] && { _r="$_p"; break; }; done; [ -n "$_r" ] && source "$_r/hooks/lib/common.sh" || { echo "ERROR: oh-my-agents common.sh not found" >&2; exit 1; }
+_t=$(git rev-parse --show-toplevel 2>/dev/null || echo ""); _r=""; for _p in "${PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}" "${AGY_PLUGIN_ROOT:-}" "$_t" "${_t:+$_t/.agents/plugins/oh-my-agents}" . .agents/plugins/oh-my-agents .. ../.agents/plugins/oh-my-agents "${HOME:+$HOME/.gemini/config/plugins/oh-my-agents}" "${HOME:+$HOME/.gemini/antigravity-cli/config/plugins/oh-my-agents}"; do [ -n "$_p" ] && [ "$_p" != "/" ] && [ -f "$_p/hooks/lib/common.sh" ] && { _r="$_p"; break; }; done; [ -n "$_r" ] && source "$_r/hooks/lib/common.sh" || { echo "ERROR: oh-my-agents common.sh not found" >&2; exit 1; }
 gstack_detect || true
-echo "ROOT=$(harness_root)|PLUGIN=$CLAUDE_PLUGIN_ROOT|SLUG=$SLUG"
+echo "ROOT=$(harness_root)|PLUGIN=$CLAUDE_PLUGIN_ROOT|PLUGIN_ROOT=$PLUGIN_ROOT|SLUG=$SLUG"
 ')
 assert_true "portable skill snippet: resolves installed Antigravity plugin root with CLAUDE_PLUGIN_ROOT unset" \
-    bash -c "printf '%s' \"\$1\" | grep -q 'PLUGIN=$FAKE_HOME/.gemini/config/plugins/oh-my-agents' && printf '%s' \"\$1\" | grep -q 'SLUG='" _ "$DISC_OUT"
+    bash -c "printf '%s' \"\$1\" | grep -q 'PLUGIN=$FAKE_HOME/.gemini/config/plugins/oh-my-agents' && printf '%s' \"\$1\" | grep -q 'PLUGIN_ROOT=$FAKE_HOME/.gemini/config/plugins/oh-my-agents' && printf '%s' \"\$1\" | grep -q 'SLUG='" _ "$DISC_OUT"
+
+# Native PLUGIN_ROOT env var wins directly when set
+NATIVE_PR_OUT=$(cd "$FAKE_PROJ" && env -i HOME="$FAKE_HOME/empty" PATH="$PATH" PLUGIN_ROOT="$FAKE_HOME/.gemini/config/plugins/oh-my-agents" bash -c '
+_t=$(git rev-parse --show-toplevel 2>/dev/null || echo ""); _r=""; for _p in "${PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}" "${AGY_PLUGIN_ROOT:-}" "$_t" "${_t:+$_t/.agents/plugins/oh-my-agents}" . .agents/plugins/oh-my-agents .. ../.agents/plugins/oh-my-agents "${HOME:+$HOME/.gemini/config/plugins/oh-my-agents}" "${HOME:+$HOME/.gemini/antigravity-cli/config/plugins/oh-my-agents}"; do [ -n "$_p" ] && [ "$_p" != "/" ] && [ -f "$_p/hooks/lib/common.sh" ] && { _r="$_p"; break; }; done; [ -n "$_r" ] && source "$_r/hooks/lib/common.sh" || { echo "ERROR: oh-my-agents common.sh not found" >&2; exit 1; }
+echo "PR=$PLUGIN_ROOT|CPR=$CLAUDE_PLUGIN_ROOT"
+')
+assert_true "portable skill snippet: resolves via native PLUGIN_ROOT env var first" \
+    bash -c "printf '%s' \"\$1\" | grep -q 'PR=$FAKE_HOME/.gemini/config/plugins/oh-my-agents|CPR=$FAKE_HOME/.gemini/config/plugins/oh-my-agents'" _ "$NATIVE_PR_OUT"
 
 # Workspace-local plugin (.agents/plugins/oh-my-agents) invoked from a project subdirectory with spaces
 # and stale/empty CLAUDE_PLUGIN_ROOT / CLAUDE_PROJECT_DIR
 mkdir -p "$FAKE_PROJ/.agents/plugins/oh-my-agents" "$FAKE_PROJ/packages/sub dir/deep"
 cp -r "$REPO_ROOT/hooks" "$REPO_ROOT/.claude" "$FAKE_PROJ/.agents/plugins/oh-my-agents/"
 SUBDIR_SKILL_OUT=$(cd "$FAKE_PROJ/packages/sub dir/deep" && env -i HOME="$FAKE_HOME" PATH="$PATH" CLAUDE_PLUGIN_ROOT="" AGY_PLUGIN_ROOT="/nonexistent/stale" CLAUDE_PROJECT_DIR="" AGY_PROJECT_DIR="/nonexistent/project" bash -c '
-_t=$(git rev-parse --show-toplevel 2>/dev/null || echo ""); _r=""; for _p in "${CLAUDE_PLUGIN_ROOT:-}" "${AGY_PLUGIN_ROOT:-}" "$_t" "${_t:+$_t/.agents/plugins/oh-my-agents}" . .agents/plugins/oh-my-agents .. ../.agents/plugins/oh-my-agents "${HOME:+$HOME/.gemini/config/plugins/oh-my-agents}" "${HOME:+$HOME/.gemini/antigravity-cli/config/plugins/oh-my-agents}"; do [ -n "$_p" ] && [ "$_p" != "/" ] && [ -f "$_p/hooks/lib/common.sh" ] && { _r="$_p"; break; }; done; [ -n "$_r" ] && source "$_r/hooks/lib/common.sh" || { echo "ERROR: oh-my-agents common.sh not found" >&2; exit 1; }
+_t=$(git rev-parse --show-toplevel 2>/dev/null || echo ""); _r=""; for _p in "${PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}" "${AGY_PLUGIN_ROOT:-}" "$_t" "${_t:+$_t/.agents/plugins/oh-my-agents}" . .agents/plugins/oh-my-agents .. ../.agents/plugins/oh-my-agents "${HOME:+$HOME/.gemini/config/plugins/oh-my-agents}" "${HOME:+$HOME/.gemini/antigravity-cli/config/plugins/oh-my-agents}"; do [ -n "$_p" ] && [ "$_p" != "/" ] && [ -f "$_p/hooks/lib/common.sh" ] && { _r="$_p"; break; }; done; [ -n "$_r" ] && source "$_r/hooks/lib/common.sh" || { echo "ERROR: oh-my-agents common.sh not found" >&2; exit 1; }
 ROOT=$(harness_root) && ensure_harness_dir "$ROOT" signals metrics || exit 1
 echo "ROOT=$ROOT|PLUGIN=$CLAUDE_PLUGIN_ROOT"
 ')
@@ -746,7 +762,7 @@ assert_true "skill snippet from project subdir: prefers workspace-local .agents/
 EMPTY_ENV_DIR=$(mktemp -d)
 NO_PLUGIN_RC=0
 NO_PLUGIN_OUT=$(cd "$EMPTY_ENV_DIR" && env -i HOME="$EMPTY_ENV_DIR/nohome" PATH="$PATH" CLAUDE_PLUGIN_ROOT="" AGY_PLUGIN_ROOT="/stale/nonexistent" bash -c '
-_t=$(git rev-parse --show-toplevel 2>/dev/null || echo ""); _r=""; for _p in "${CLAUDE_PLUGIN_ROOT:-}" "${AGY_PLUGIN_ROOT:-}" "$_t" "${_t:+$_t/.agents/plugins/oh-my-agents}" . .agents/plugins/oh-my-agents .. ../.agents/plugins/oh-my-agents "${HOME:+$HOME/.gemini/config/plugins/oh-my-agents}" "${HOME:+$HOME/.gemini/antigravity-cli/config/plugins/oh-my-agents}"; do [ -n "$_p" ] && [ "$_p" != "/" ] && [ -f "$_p/hooks/lib/common.sh" ] && { _r="$_p"; break; }; done; [ -n "$_r" ] && source "$_r/hooks/lib/common.sh" || { echo "ERROR: oh-my-agents common.sh not found" >&2; exit 1; }
+_t=$(git rev-parse --show-toplevel 2>/dev/null || echo ""); _r=""; for _p in "${PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}" "${AGY_PLUGIN_ROOT:-}" "$_t" "${_t:+$_t/.agents/plugins/oh-my-agents}" . .agents/plugins/oh-my-agents .. ../.agents/plugins/oh-my-agents "${HOME:+$HOME/.gemini/config/plugins/oh-my-agents}" "${HOME:+$HOME/.gemini/antigravity-cli/config/plugins/oh-my-agents}"; do [ -n "$_p" ] && [ "$_p" != "/" ] && [ -f "$_p/hooks/lib/common.sh" ] && { _r="$_p"; break; }; done; [ -n "$_r" ] && source "$_r/hooks/lib/common.sh" || { echo "ERROR: oh-my-agents common.sh not found" >&2; exit 1; }
 ROOT=$(harness_root) && ensure_harness_dir "$ROOT" signals metrics || exit 1
 mkdir -p "$ROOT/.claude/signals"
 ' 2>&1) || NO_PLUGIN_RC=$?
@@ -892,6 +908,93 @@ if (!res || !res.signal || res.signal.decision !== "NEEDS_HUMAN") {
 }
 ' "$REPO_ROOT/workflows/harness-audit.js"
 fi
+
+# =============================================
+# 10. v3.12.0 Antigravity Fast-Paths, Spawned Isolation & Coalesced PreToolUse Budget
+# =============================================
+echo ""
+echo "--- v3.12.0: PreInvocation POSIX Fast-Path, Spawned Isolation & Coalesced PreToolUse ---"
+
+# 10a. PreInvocation POSIX fast-path drains large stdin cleanly (no EPIPE) when queue is empty
+assert_true "v3.12.0 PreInvocation fast-path: drains 128KB stdin without EPIPE & returns {} on empty queue" python3 -c '
+import json, os, shutil, subprocess, sys
+hooks_path, repo_root = sys.argv[1], sys.argv[2]
+qdir = f"/tmp/oh-my-agents-agy-{os.getuid()}"
+shutil.rmtree(qdir, ignore_errors=True)
+cmd = json.load(open(hooks_path))["oh-my-agents"]["PreInvocation"][0]["command"]
+env = os.environ.copy()
+env["PLUGIN_ROOT"] = repo_root
+env.pop("GSTACK_SESSION_KIND", None)
+big_payload = json.dumps({"conversationId": "fp-empty", "pad": "x" * 131072}).encode()
+res = subprocess.run(["sh", "-c", cmd], input=big_payload, capture_output=True, env=env)
+assert res.returncode == 0, f"rc={res.returncode} stderr={res.stderr}"
+assert json.loads(res.stdout.decode()) == {}, res.stdout
+' "$REPO_ROOT/hooks.json" "$REPO_ROOT"
+
+# 10b. PreInvocation fast-path invokes adapter when queue has a file
+FP_WS=$(mktemp -d)
+git init -q "$FP_WS"
+mkdir -p "$FP_WS/docs/exec-plans/active" "$FP_WS/.claude/signals"
+printf '{"id":"p-fp","status":"active","tasks":[{"id":"t-1","status":"in-progress"}]}' > "$FP_WS/docs/exec-plans/active/p.json"
+run_adapter PostToolUse \
+    "{\"conversationId\":\"conv-fp-hit\",\"workspacePaths\":[\"$FP_WS\"],\"toolCall\":{\"name\":\"write_file\",\"args\":{\"Path\":\"$FP_WS/docs/exec-plans/active/p.json\",\"Content\":\"\"}}}" \
+    plan-validation-check.sh >/dev/null
+assert_true "v3.12.0 PreInvocation fast-path: dispatches to adapter & delivers systemMessage when queued" python3 -c '
+import json, os, subprocess, sys
+hooks_path, repo_root, ws = sys.argv[1], sys.argv[2], sys.argv[3]
+cmd = json.load(open(hooks_path))["oh-my-agents"]["PreInvocation"][0]["command"]
+env = os.environ.copy()
+env["PLUGIN_ROOT"] = repo_root
+env.pop("GSTACK_SESSION_KIND", None)
+payload = json.dumps({"conversationId": "conv-fp-hit", "workspacePaths": [ws]}).encode()
+res = subprocess.run(["sh", "-c", cmd], input=payload, capture_output=True, env=env)
+assert res.returncode == 0, res.stderr
+out = json.loads(res.stdout.decode())
+msg = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+assert "Plan handoff checklist" in msg, msg
+' "$REPO_ROOT/hooks.json" "$REPO_ROOT" "$FP_WS"
+
+# 10c. GSTACK_SESSION_KIND=spawned suppresses SessionStart/PreInvocation/PostInvocation/PostToolUse-plan
+#      while PreToolUse blocking gates STILL enforce secret deny!
+(cd "$FP_WS" && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init)
+FP_SHA=$(git -C "$FP_WS" rev-parse HEAD)
+printf '{"schema_version":1,"decision":"GREEN","commit":"%s"}' "$FP_SHA" > "$FP_WS/.claude/signals/verify-latest.json"
+FP_TRANS="$FP_WS/.claude/t.jsonl"
+printf '%s\n' '{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","content":"done"}' > "$FP_TRANS"
+SP_SS=$(GSTACK_SESSION_KIND=spawned run_adapter SessionStart "{\"conversationId\":\"sp1\",\"workspacePaths\":[\"$FP_WS\"]}" doc-drift-check.sh)
+SP_PI=$(GSTACK_SESSION_KIND=spawned run_adapter PostInvocation "{\"conversationId\":\"sp1\",\"workspacePaths\":[\"$FP_WS\"],\"transcriptPath\":\"$FP_TRANS\"}" doc-drift-check.sh)
+SP_PRE=$(GSTACK_SESSION_KIND=spawned run_adapter PreToolUse "{\"conversationId\":\"sp1\",\"workspacePaths\":[\"$FP_WS\"],\"toolCall\":{\"name\":\"write_file\",\"args\":{\"Path\":\"$FP_WS/src/service/s.ts\",\"Content\":\"const k = \\\"AKIAIOSFODNN7EXAMPLE\\\";\"}}}" arch-check.sh safety-check.sh plan-validation-check.sh)
+assert_true "v3.12.0 spawned isolation: SessionStart & PostInvocation return {} while PreToolUse still denies secrets" python3 -c '
+import json, sys
+ss, pi, pre = json.loads(sys.argv[1]), json.loads(sys.argv[2]), json.loads(sys.argv[3])
+assert ss == {}, ss
+assert pi == {}, pi
+assert pre.get("decision") == "deny" and "AWS Access Key" in pre.get("reason", ""), pre
+' "$SP_SS" "$SP_PI" "$SP_PRE"
+
+# 10d. Coalesced PreToolUse handles 100 KB edit payload in < 2 s
+assert_true "v3.12.0 coalesced PreToolUse: 100 KB edit payload completes in < 2 s" python3 -c '
+import json, subprocess, sys, time
+adapter, ws = sys.argv[1], sys.argv[2]
+payload = json.dumps({
+    "conversationId": "bench-1",
+    "workspacePaths": [ws],
+    "toolCall": {
+        "name": "write_file",
+        "args": {"Path": ws + "/src/service/big.ts", "Content": "export const x = 1;\n" * 5200}
+    }
+}).encode()
+t0 = time.monotonic()
+res = subprocess.run(
+    [sys.executable, adapter, "PreToolUse", "arch-check.sh", "safety-check.sh", "plan-validation-check.sh"],
+    input=payload, capture_output=True
+)
+dt = time.monotonic() - t0
+assert res.returncode == 0, res.stderr
+assert json.loads(res.stdout.decode()).get("decision") == "allow"
+assert dt < 2.0, f"too slow: {dt:.3f}s"
+' "$ADAPTER" "$FP_WS"
+rm -rf "$FP_WS"
 
 echo ""
 echo "=== Results ==="

@@ -55,7 +55,7 @@ get_project_dir "$FILE_PATH" || true
 GUIDANCE=""
 if command -v python3 >/dev/null 2>&1; then
     GUIDANCE=$(printf '%s' "$CONTENT" | python3 -c '
-import sys, json, os, re
+import sys, json, os, re, subprocess
 try:
     plan = json.loads(sys.stdin.read())
 except Exception:
@@ -68,6 +68,9 @@ template_file, project_dir, plan_path = sys.argv[1], sys.argv[2], sys.argv[3]
 # ACTIVE uses the template enum only (`in-progress`). The `in_progress` read tolerance was
 # transient-dual-value, sunset FIRED v3.11.0: section 2 reports the underscore loudly.
 ACTIVE = {"in-progress", "done"}
+CODE_LAYERS_NEEDING_FAILING_TESTS = {"repo", "service", "runtime", "ui", ""}
+SKIP_TEST_FIRST_KINDS = {"bugfix", "refactor", "chore"}
+plan_kind = str(plan.get("kind", "") or "").lower()
 lines = []
 for t in (plan.get("tasks") or []):
     if not isinstance(t, dict):
@@ -81,7 +84,13 @@ for t in (plan.get("tasks") or []):
         missing.append("acceptance")
     if not t.get("context_files") and not t.get("context"):
         missing.append("context_files")
-    if not t.get("failing_tests"):
+    task_kind = str(t.get("kind", "") or plan_kind).lower()
+    task_layer = str(t.get("layer", "") or "").lower()
+    if (
+        task_kind not in SKIP_TEST_FIRST_KINDS
+        and task_layer in CODE_LAYERS_NEEDING_FAILING_TESTS
+        and not t.get("failing_tests")
+    ):
         missing.append("failing_tests")
     if missing:
         lines.append("  - task %s [%s]: missing %s" % (tid, t.get("status"), ", ".join(missing)))
@@ -118,7 +127,7 @@ if task_enum:
     for t in (plan.get("tasks") or []):
         if isinstance(t, dict) and t.get("status") is not None and t.get("status") not in task_enum:
             drift.append("  - task %s: status %r not in template enum%s" % (t.get("id", "?"), t.get("status"), _hint(str(t.get("status")), task_enum)))
-CMDISH = re.compile(r"(^\./|^[\w.-]+/|\b(test|spec)\w*\b|\b(npm|pnpm|yarn|npx|pytest|jest|vitest|cargo|go|make|mvn|gradle|sh|bash|python3?|node|rspec|phpunit|dotnet|tsc|eslint|ruff)\b)", re.I)
+CMDISH = re.compile(r"(^\./|^[\w.-]+/|\b(test|spec)\w*\b|\b(npm|pnpm|yarn|npx|pytest|jest|vitest|cargo|go|make|mvn|gradle|sh|bash|python3?|node|rspec|phpunit|dotnet|tsc|eslint|ruff|gstack-e2e-receipt)\b)", re.I)
 for t in (plan.get("tasks") or []):
     if not isinstance(t, dict):
         continue
@@ -144,8 +153,21 @@ if all_done and str(plan.get("status", "")).lower() == "active":
         try:
             with open(sig) as f:
                 s = json.load(f)
-            fresh_green = (s.get("decision") == "GREEN"
-                           and os.path.getmtime(sig) > os.path.getmtime(plan_path))
+            if s.get("decision") == "GREEN" and s.get("schema_version", 1) == 1:
+                head = ""
+                try:
+                    proc = subprocess.run(
+                        ["git", "-C", project_dir, "rev-parse", "HEAD"],
+                        capture_output=True, text=True, timeout=2
+                    )
+                    if proc.returncode == 0:
+                        head = proc.stdout.strip()
+                except Exception:
+                    head = ""
+                if head:
+                    fresh_green = (s.get("commit") == head)
+                else:
+                    fresh_green = (os.path.getmtime(sig) > os.path.getmtime(plan_path))
         except Exception:
             fresh_green = False
     if not fresh_green:

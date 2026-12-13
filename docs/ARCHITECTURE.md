@@ -107,9 +107,9 @@ that *terminates in a signal* (anti-bloat rule `single-workflow`); never a deliv
 | **Coordination** | — (deliberately none) | **native Agent Teams** (mailbox) + **Dynamic Workflows** (script); gstack Conductor | shared task list / mailbox / script vars |
 | **Planner** | `/spec-to-task` (layer-aware decomposition; reads gstack's `/spec` archive by branch) | `/office-hours`, `/spec`, `/autoplan` | `docs/exec-plans/active/*.json` — per-task `context_files`/`failing_tests`/`constraints`/runnable `acceptance` ARE the typed handoff; on a RED verify the retry target is `verify.jsonl` `failures[].task_id` (no pre-declared failure maps — `planner_metadata` cut 2026-08-13, zero consumers) |
 | **Generator constraints** | `arch-check`, `safety-check`, `bash-safety-check` (block); `plan-validation-check` (feedforward GUIDE) — PreToolUse hooks | `/guard` (freeze/careful) | hook block + remediation message in agent context |
-| **Evaluator** | `/verify` (computational: build/test/lint/arch + plan acceptance, fail-any) + `/harness-review` (a SEPARATE built-in `Explore` judge returns typed `findings[]`; the decision is COMPUTED from them and reconciled read-only with gstack's verdict + typed findings) | `/codex`, `/cso`, `/design-review`, `/qa` | `.claude/signals/verify-latest.json` + `verify.jsonl` `failures[]`, `.claude/signals/review-latest.json` + `reviews.jsonl` `findings[]` (+ `gstack_context`); the gate ladder renders the hand-back at SessionStart (model) and Stop (human) |
+| **Evaluator** | `/verify` (computational: build/test/lint/arch + plan acceptance, fail-any) + `/harness-review` (a SEPARATE blind static judge — `research` in Antigravity, `Explore` in Claude Code — returns typed `findings[]`; decision is COMPUTED from them and reconciled read-only with gstack's verdict via `bin/gstack-review-read` + `.gstack/e2e.json`) | Core-10 `/review`, `/qa`; opt-in `/codex`, `/design-review`; Antigravity `browser` subagent for live UI checks | `.claude/signals/verify-latest.json` + `verify.jsonl` `failures[]`, `.claude/signals/review-latest.json` + `reviews.jsonl` `findings[]` (+ `gstack_context`); the gate ladder renders the hand-back at `SessionStart` (model) and Claude `Stop` / Antigravity `PostInvocation` (human) |
 | **Memory between resets** | nested CLAUDE.md, `docs/LINTING.md` (TASTE rules) | GBrain (`learnings-log`, `timeline-log`, `eureka`) | one-direction bridge: observation → enforcement |
-| **Loop closure** | `/encode-mistake --from-gbrain` (human-gated) | `/investigate`, `/retro` | TASTE-NNN rule with `taste_id` ↔ learning-id back-reference |
+| **Loop closure** | `/encode-mistake --from-gbrain` (human-gated) | `/qa`, opt-in `/retro` | TASTE-NNN rule with `taste_id` ↔ learning-id back-reference |
 
 **Key implication**: when adding capability, ask *which role does this serve, and is it
 already served by the platform or gstack?* If coordination — defer to native Agent Teams.
@@ -129,8 +129,8 @@ and deliberate non-coverage — auditable:
 | Documentation as System of Record | Pillar 2 — Documentation as System of Record | **oh-my-agents** (`/harness-init`, docs/) |
 | Observability integration (logs/metrics/spans) | Pillar 3 — Observability & Legibility | **oh-my-agents** (session-metrics, dashboard) |
 | Entropy / quality maintenance | Pillar 4 — Entropy Management | **oh-my-agents** (`/entropy-sweep`, `/encode-mistake`) |
-| **Structured feedback loops** (PR / CI) | decision signals (`verify-latest.json`, `review-latest.json`) + CI template | **shared** — harness emits signals; the pre-`/ship` convention checks them (gstack-side read is `VERIFIED \| ASSERTED` per probe); CI via `templates/github-actions-harness.yml` |
-| **Isolated testing** (reproduce bugs in isolation) | *not reimplemented* | **gstack** `/investigate` + `/qa` (delegated) |
+| **Structured feedback loops** (PR / CI) | decision signals (`verify-latest.json`, `review-latest.json`) + CI template | **shared** — harness emits signals; the pre-`/gstack-ship` convention checks them (gstack-side read is `VERIFIED \| ASSERTED` per probe); CI via `templates/github-actions-harness.yml` |
+| **Isolated testing** (reproduce bugs in isolation) | *not reimplemented* | **gstack** Core-10 `/qa` + Antigravity `browser` subagent (delegated; `.gstack/e2e.json` read-only receipt) |
 
 The role-shift OpenAI describes — engineers move from *implementing code* to *specifying
 intent and giving structured feedback* — is realized as `/spec-to-task` (intent capture)
@@ -140,9 +140,13 @@ next agent turn without a human round-trip).
 ## Plugin Structure
 
 ```
+plugin.json                               # Antigravity CLI plugin manifest (v3.12.0)
+hooks.json                                # Antigravity CLI hook bindings (${PLUGIN_ROOT})
+rules/AGENTS.md                           # Antigravity always-on rule (≤3.5 KB)
 .claude-plugin/
-├── plugin.json                           # Plugin manifest
-├── marketplace.json                      # Marketplace definition for distribution
+├── plugin.json                           # Claude Code plugin manifest (v3.12.0)
+├── hooks.json                            # Claude Code hook bindings (${CLAUDE_PLUGIN_ROOT})
+└── marketplace.json                      # Marketplace definition for distribution
 skills/                                   # User-invocable slash commands (11 skills)
 ├── harness-init/SKILL.md                 # Initialize the harness
 ├── legibility-score/SKILL.md             # 10-metric readiness assessment
@@ -160,18 +164,20 @@ skills/                                   # User-invocable slash commands (11 sk
                                           #  doc-gardening-agent retired v3.6.0)
 workflows/
 └── harness-audit.js                      # The ONE Dynamic Workflow (rule single-workflow) — plugin root ⇒ /oh-my-agents:harness-audit
-hooks/                                    # Event hook scripts (6 hooks + shared lib)
-├── hooks.json                            # Hook event bindings (${CLAUDE_PLUGIN_ROOT})
-├── lib/common.sh                         # Shared utilities (JSON parsing, layer resolution,
-│                                         #  project-root addressing: get_project_dir; gstack +
-│                                         #  gbrain detection; emit_advisory; signal_fresh; append_history_record)
+hooks/                                    # Event hook scripts (6 hooks + adapter + shared lib)
+├── antigravity-adapter.py                # Thin Antigravity CLI hook payload/response adapter
+├── lib/common.sh                         # Shared utilities (PLUGIN_ROOT, JSON parsing, layer resolution,
+│                                         #  get_project_dir, cross-host detect_gstack, gstack_has_skill,
+│                                         #  gstack_wtree_stamp, gbrain_detect, emit_advisory, signal_fresh,
+│                                         #  append_history_record)
 ├── arch-check.sh                         # PreToolUse (Edit|Write): layer boundary check
 ├── safety-check.sh                       # PreToolUse (Edit|Write): hardcoded secrets detection
-├── plan-validation-check.sh             # PreToolUse (Edit|Write): exec-plan handoff GUIDE (advisory)
+├── plan-validation-check.sh              # PreToolUse (Edit|Write): exec-plan handoff GUIDE (advisory)
 ├── bash-safety-check.sh                  # PreToolUse (Bash): credential leak detection
 ├── session-metrics.sh                    # PostToolUse (Edit|Write): per-edit layer ledger
 └── doc-drift-check.sh                    # SessionStart: gate ladder into the model's context;
-                                          # Stop: same ladder for the human + drift + termination sensor
+                                          # Claude Stop / Antigravity PostInvocation: same ladder for the
+                                          # human + drift + typed 3-RED non-convergence sensor
                                           # (self-verify-check.sh retired v3.11.0 — rule ablate-per-model)
 docs/                                     # Template docs for target projects
 ├── ARCHITECTURE.md                       # Layer model, boundaries, decisions
@@ -191,26 +197,27 @@ templates/                                # Starter templates for target project
 └── github-actions-harness.yml            # CI/CD enforcement workflow
 tests/                                    # Plugin self-tests
 ├── test-hooks.sh                         # Unit tests for all hooks
-└── test-skills.sh                        # Smoke tests for skill quality
+├── test-skills.sh                        # Smoke tests for skill quality + passive context caps
+└── test-antigravity.sh                   # Antigravity CLI hook/adapter/fast-path contract tests
 ```
 
-## Claude Code Features Used
+## Platform Features Used (Antigravity CLI & Claude Code)
 
-This plugin leverages specific Claude Code capabilities:
+This plugin leverages native Antigravity CLI (`agy 1.4.12`) and Claude Code capabilities:
 
 | Feature | Where Used | Why |
 |---------|-----------|-----|
-| `.claude-plugin/plugin.json` | Plugin root | Standard plugin manifest for install/update |
-| `marketplace.json` | Plugin root | Distribution via `/plugin marketplace add` |
-| `${CLAUDE_PLUGIN_ROOT}` | hooks.json, hook scripts | Portable path resolution within plugin |
-| `allowed-tools` | legibility-score, harness-review, entropy-sweep | Enforce read-only behavior for review/scan skills |
-| Hook JSON output (`hookSpecificOutput.additionalContext`, `systemMessage`) | `emit_advisory` in lib/common.sh | Advisory nudges reach the MODEL (stderr at exit 0 reaches nobody) |
-| `PreToolUse` hooks | arch-check.sh | Block layer violations before Edit/Write |
-| `Stop` hooks | doc-drift-check.sh | Gate ladder for the human (`systemMessage` only — `additionalContext` at Stop would continue the turn) + drift + termination sensor |
-| `SessionStart` hooks | doc-drift-check.sh | Gate ladder + active plan injected at session open, resume, compact and fork |
-| Built-in `Explore` subagent | /harness-review blind judge, harness-audit.js | Read-only, fresh-context Evaluator with no agent file of ours |
+| `plugin.json` / `.claude-plugin/plugin.json` | Plugin root | Standard dual-host plugin manifests for install/update |
+| `marketplace.json` | `.claude-plugin/` | Distribution via `/plugin marketplace add` |
+| `${PLUGIN_ROOT}` / `${CLAUDE_PLUGIN_ROOT}` | `hooks.json`, `.claude-plugin/hooks.json`, hook scripts | Portable path resolution within plugin |
+| `allowed-tools` | All 11 skills | Enforce read-only behavior for review/scan skills and explicit Antigravity `write_file`/`edit_file` tools for edit skills |
+| Hook JSON output (`injectSteps.systemMessage`, `hookSpecificOutput.additionalContext`, `systemMessage`) | `antigravity-adapter.py`, `emit_advisory` in `lib/common.sh` | Advisory nudges reach the MODEL (stderr at exit 0 reaches nobody); `PreInvocation` uses zero-Python fast-path when queue is empty |
+| `PreToolUse` hooks | Coalesced `arch-check` + `safety-check` + `plan-validation-check`, `bash-safety-check` | Block layer violations and secrets before Edit/Write/Bash |
+| `PostInvocation` / `Stop` hooks | `doc-drift-check.sh` | Gate ladder for the human (`systemMessage` only — never continues turn, no `metadata` map) + drift + typed 3-RED non-convergence sensor |
+| `SessionStart` hooks | `doc-drift-check.sh` | Gate ladder + active plan injected at session open, resume, compact and fork |
+| Built-in `research` / `Explore` & `browser` subagents | `/harness-review` blind static judge, `harness-audit.js`, UI QA delegation | Read-only, fresh-context Evaluator with no agent file of ours |
 | `$ARGUMENTS` | All skills | Pass user arguments to skill content |
-| Decision signals (`.claude/signals/`) | verify, harness-review | Versioned Gate API consumed by the gate ladder (SessionStart/Stop), `/lifecycle`, the pre-ship APPROVE rung, a user-opt-in `TaskCompleted` gate, Dynamic Workflow stages, Agent Teams (gstack `/ship` reads none of it — VERIFIED v1.84.1) |
+| Decision signals (`.claude/signals/`) | `verify`, `harness-review` | Versioned Gate API consumed by the gate ladder (`SessionStart`/`Stop`/`PostInvocation`), `/lifecycle`, the pre-ship APPROVE rung, a user-opt-in `TaskCompleted` gate, Dynamic Workflow stages, Agent Teams (gstack `/gstack-ship` reads none of it — VERIFIED v1.111.0.0) |
 | Dynamic Workflows (plugin-root `workflows/`) | `harness-audit.js` ⇒ `/oh-my-agents:harness-audit` (1 shipped; rule `single-workflow`) | Native deterministic fan-out; read-only `Explore` audit that RETURNS a signal (accountable invoker persists it); distributed by the platform on install |
 
 ## Design Decisions

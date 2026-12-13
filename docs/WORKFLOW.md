@@ -88,14 +88,15 @@ Resume across sessions: `/spec-to-task --continue <plan-id>`
 
 Implement tasks from the execution plan. During development:
 
-**oh-my-agents hooks (automatic; canonical list: `hooks/hooks.json`, 6 scripts)**:
+**oh-my-agents hooks (automatic; canonical list: root `hooks.json` for Antigravity, `.claude-plugin/hooks.json` for Claude Code; 6 scripts)**:
 blocking (`arch-check`, `safety-check`, `bash-safety-check`) · advisory
-(`plan-validation-check` GUIDE + status-enum + completion nudge as `additionalContext`;
-`doc-drift-check` on SessionStart: the gate ladder + active plan injected into the model's
-context — also after resume/compact/fork — and on Stop: the same ladder for the human via
-`systemMessage` only, plus drift + the 3-RED termination sensor) · recording
-(`session-metrics`: the per-edit layer). `/harness-init` and `/gstack-sync` are typed by a
-human, never auto-run (`disable-model-invocation: true`).
+(`plan-validation-check` GUIDE + status-enum + commit-aware completion nudge as
+`additionalContext`; `doc-drift-check` on `SessionStart`: the gate ladder + active plan
+injected into the model's context — also after resume/compact/fork — and on Claude `Stop` /
+Antigravity `PostInvocation`: the same ladder for the human via `systemMessage` only, plus
+drift + the typed 3-RED non-convergence sensor) · recording (`session-metrics`: the per-edit
+layer). `/harness-init` and `/gstack-sync` are typed by a human, never auto-run
+(`disable-model-invocation: true`).
 
 **gstack hooks (if guard mode active)**:
 - `check-freeze.sh` **blocks** edits outside freeze boundary
@@ -109,7 +110,7 @@ Update task status in the execution plan JSON as you complete each task.
 
 ### 5. Verify (oh-my-agents)
 
-**Command**: `/verify [--plan <plan-id>]`
+**Command**: `/verify [--plan <plan-id>]` (Claude Code: `/oh-my-agents:verify` when disambiguating from built-in `/verify`)
 **Input**: Current working directory state
 **Output**: Structured report (PASS/FAIL/WARN/SKIP per check) + decision signal
 
@@ -123,11 +124,12 @@ and `/lifecycle` route on (SIGNALS.md). A missing/stale signal means "re-run `/v
 hands the next turn its first failure ids, and `/verify` itself confirms `done` for tasks
 whose command-shaped acceptance ran green.
 
-**gstack context (advisory only)**: prior-review / QA presence is surfaced in the report
-text for `/ship`, never folded into the decision and never blocking.
+**gstack context (advisory only)**: prior-review, QA, and `.gstack/e2e.json` receipt
+presence is surfaced in the report text for `/gstack-ship`, never folded into the decision
+and never blocking.
 
 - GREEN: All checks pass -> proceed to review
-- RED: Fix failures first. Root cause unclear? -> `/investigate` (gstack). Recurring? -> `/encode-mistake`
+- RED: Fix failures first. Stuck 3× on the same failure id? -> isolate root cause in fresh context, then `/encode-mistake`
 - YELLOW: Warnings present -> review before proceeding
 
 **Next**: `/harness-review` (auto-detects gstack for dual review)
@@ -138,11 +140,12 @@ text for `/ship`, never folded into the decision and never blocking.
 
 | System | Focus | Catches |
 |--------|-------|---------|
-| oh-my-agents (harness) | Four-pillar review | Slop (priority 1), layer violations, plan alignment, doc drift, entropy |
-| gstack (structural) | PR structural review | SQL injection, LLM trust boundaries, scope drift, enum completeness |
+| oh-my-agents (harness) | Four-pillar review (strictly static, fresh-context judge) | Slop (priority 1), layer violations, plan alignment, doc drift, entropy |
+| gstack (Core-10 `/review` + opt-in packs) | PR structural review (+ `/codex`, `/design-review` if installed) | SQL injection, LLM trust boundaries, scope drift, enum completeness |
 
 When gstack is detected, `/harness-review` automatically:
-- Runs both review passes
+- Runs its blind static four-pillar judge (`research` subagent in Antigravity, `Explore` in Claude Code)
+- Reconciles read-only with gstack's review verdict (`bin/gstack-review-read` → `gstack-review-log`) and `.gstack/e2e.json`
 - Deduplicates findings (same file + line → merge)
 - Cross-validates: issues found by both systems get escalated severity
 - Tags each finding with source: `[HARNESS]`, `[STRUCTURAL]`, `[CROSS-MODEL]`, `[SECURITY]`, `[UX]`, or `[BOTH+]`
@@ -151,36 +154,37 @@ When gstack is detected, `/harness-review` automatically:
 
 Without gstack, `/harness-review` runs the four-pillar harness review only.
 
-**Next**: `/ship` or `/lifecycle ship`
+**Next**: `/gstack-ship` or `/lifecycle ship`
 
-### 7. Ship (gstack)
+### 7. Ship (gstack Core-10)
 
-**Command**: `/ship`
+**Command**: `/gstack-ship`
 **Input**: Feature branch with all reviews passed
 **Output**: Version bump, CHANGELOG entry, PR created (gstack's own behavior — see its docs)
 
 **Ship gate — our-side CONVENTION (not a verified gstack contract)**: the gate ladder's
 APPROVE rung IS the pre-ship check ([docs/SIGNALS.md](SIGNALS.md)): `signal_fresh
 verify-latest.json GREEN --advance && signal_fresh review-latest.json APPROVE --advance` ⇒
-`SHIP GATE: pass — next: gstack /ship`, printed at Stop for the human and at SessionStart for
-the model. Verified against gstack v1.84.1 source: `/ship` reads none of our signals
-(`ASSERTED`); the one bilateral surface is gstack's `bin/gstack-verify-gate` reading the
+`SHIP GATE: pass — next: gstack /gstack-ship`, printed at Claude `Stop` / Antigravity
+`PostInvocation` for the human and at `SessionStart` for the model. Re-verified against
+gstack v1.111.0.0 source: `/gstack-ship` reads none of our signals (`ASSERTED`); the one
+bilateral surface is gstack's `bin/gstack-verify-gate` reading the
 `<!-- gstack:verify: cmd -->` line `/harness-init` exports into CLAUDE.md.
 
-**Next**: `/land-and-deploy` or `/retro`
+**Next**: `/land-and-deploy` (opt-in pack) or `/retro` (opt-in pack)
 
-### 8. Deploy (gstack)
+### 8. Deploy (gstack opt-in pack)
 
-**Command**: `/land-and-deploy`
+**Command**: `/land-and-deploy` (when gstack deploy pack is installed)
 **Output**: Deploy report (`.gstack/deploy-reports/`) — consumed read-only by
 `/harness-dashboard` (DORA proxy). gstack owns the gate details; see its docs.
 
-**Next**: `/canary` (for extended monitoring) or `/retro`
+**Next**: `/canary` (opt-in pack, for extended monitoring) or `/retro`
 
-### 9. Document (gstack)
+### 9. Document (gstack opt-in pack)
 
-**Command**: `/document-release` — gstack-owned doc sync; our `doc-drift-check` hook is
-the edit-time complement.
+**Command**: `/document-release` (when installed) — gstack-owned doc sync; our
+`doc-drift-check` hook is the edit-time complement.
 
 ### 10. Retro (both systems)
 
@@ -188,13 +192,13 @@ Two complementary retrospective views:
 
 | Command | Dimension | Key Metrics |
 |---------|-----------|-------------|
-| `/retro` (gstack) | Engineering velocity | Commits, LOC, test ratio, session patterns, per-author breakdown, hotspots |
+| `/retro` (gstack opt-in pack) | Engineering velocity | Commits, LOC, test ratio, session patterns, per-author breakdown, hotspots |
 | `/harness-dashboard` (oh-my-agents) | Harness & governance health | Layer distribution, violations, plan progress, entropy trends, gstack integration |
 
 **Unified metrics** (via `/harness-dashboard` gstack integration section):
 - Dual review rate (what % of reviews used both systems)
 - First-pass GREEN rate, re-verify count per plan (leading indicators)
-- Lifecycle phase coverage from gstack's always-on `timeline.jsonl`
+- Lifecycle phase coverage from gstack's always-on `timeline.jsonl` + `.gstack/e2e.json` receipt
 - TASTE rules encoded (honest registry count) + unencoded gbrain candidates
 
 Run weekly or at sprint boundaries. Together they provide a complete engineering health picture.
@@ -210,9 +214,9 @@ Continuous improvement through rule encoding and entropy management:
 | `/entropy-sweep` | Weekly / pre-release scan | Report on slop, drift, dead code, stale plans |
 
 **gstack integration loop**:
-- `/investigate` (gstack) finds root cause → `/encode-mistake` (oh-my-agents) makes it permanent
-- `/qa` (gstack) finds bugs → fix → `/encode-mistake` → never happens again
-- `/design-review` (gstack) finds UI issues → `/encode-mistake --proactive` → design rules encoded
+- Repeated failure / 3-RED non-convergence → isolate root cause in fresh context → fix → `/encode-mistake` makes it permanent
+- `/qa` (gstack Core-10) finds bugs → fix → `/encode-mistake` → never happens again
+- `/design-review` (gstack opt-in pack) finds UI issues → `/encode-mistake --proactive` → design rules encoded
 
 The key loop: **Bug found → root cause → fix → encode → permanent guardrail → never happens again**
 
@@ -233,7 +237,7 @@ diagram, not two.
 ```
 /lifecycle next                # Auto-detect and guide through phases
 # OR manually:
-/office-hours → /autoplan → /spec-to-task → [develop] → /verify → /harness-review → /ship
+/office-hours → /autoplan → /spec-to-task → [develop] → /verify → /harness-review → /gstack-ship
 ```
 
 ### Feature development (oh-my-agents only)
@@ -248,13 +252,12 @@ diagram, not two.
 
 ### When agents make mistakes
 ```
-/investigate "<error>"         # gstack: find root cause
-/encode-mistake "<what>"       # oh-my-agents: make it permanent
+/encode-mistake "<what>"       # oh-my-agents: encode root cause into permanent guardrail
 ```
 
 ### Weekly health check
 ```
-/entropy-sweep → /retro → /harness-dashboard
+/entropy-sweep → /harness-dashboard   # (+ /retro if gstack retro pack installed)
 ```
 Before any retirement proposal, run the platform's `/skill-doctor` (per-skill token cost and
 invocation frequency) and paste its table into the council record; `claude plugin eval

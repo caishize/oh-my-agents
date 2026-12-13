@@ -62,6 +62,10 @@
       "enum": ["architecture", "documentation", "observability", "entropy"],
       "description": "Primary pillar this plan addresses"
     },
+    "kind": {
+      "enum": ["feature", "bugfix", "refactor", "chore"],
+      "description": "Optional work kind (default: feature). Bugfix/refactor/chore tasks rely on runnable behavior/repro acceptance without mandatory failing_tests."
+    },
     "tasks": {
       "type": "array",
       "minItems": 1,
@@ -81,6 +85,10 @@
           "status": {
             "enum": ["pending", "in-progress", "done", "blocked", "skipped"],
             "description": "Current task status"
+          },
+          "kind": {
+            "enum": ["feature", "bugfix", "refactor", "chore"],
+            "description": "Optional per-task work kind overriding plan.kind (bugfix/refactor/chore skip mandatory failing_tests)"
           },
           "layer": {
             "enum": ["types", "config", "repo", "service", "runtime", "ui", "docs", "test"],
@@ -108,7 +116,7 @@
           },
           "acceptance": {
             "type": "string",
-            "description": "A runnable command or named test proving the task is done — never prose. /verify runs it (unconfirmed acceptance caps the decision at YELLOW, fail-any, no averaging)."
+            "description": "A runnable behavior/contract/invariant command or named test proving the task is done — never prose. /verify runs it (unconfirmed acceptance caps the decision at YELLOW, fail-any, no averaging)."
           },
           "context_files": {
             "type": "array",
@@ -118,7 +126,7 @@
           "failing_tests": {
             "type": "array",
             "items": { "type": "string" },
-            "description": "Tests that must FAIL before this task starts (test-first). Names the Evaluator's acceptance gate explicitly per the Planner/Generator/Evaluator topology."
+            "description": "Tests that must FAIL before a feature task starts (required for feature code layers; optional for bugfix/refactor/chore/docs/config/types)."
           },
           "notes": {
             "type": "string",

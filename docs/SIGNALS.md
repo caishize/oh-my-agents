@@ -12,15 +12,16 @@ stages, run each stage as its own workflow." That makes a **machine-readable sta
 boundary** mandatory infrastructure, and these signals are already exactly that shape.
 So they are promoted to a versioned **Gate API** consumed by:
 
-- **the pre-`/ship` convention** — the accountable human checks both signals before
-  invoking gstack `/ship` (see "Pre-ship check" below; whether gstack itself reads them
+- **the pre-`/gstack-ship` convention** — the accountable human checks both signals before
+  invoking gstack `/gstack-ship` (see "Pre-ship check" below; whether gstack itself reads them
   is `VERIFIED | ASSERTED` per the contract-check probe — never assumed)
 - **`/lifecycle`** (routes / projects the next phase on the decision)
 - **Dynamic Workflow** stages (a stage ends by writing a signal; the next stage gates on it)
 - **native Agent Teams** (the team-lead reads the signal as the Evaluator verdict)
 - **the gate ladder** (`doc-drift-check.sh` — SessionStart: the model's context on
-  startup / resume / compact / fork; Stop: the human, `systemMessage` only) — names the next
-  gate skill and the first typed items off a FRESH signal only (§ Gate ladder below)
+  startup / resume / compact / fork; PostInvocation on Antigravity / Stop on Claude Code:
+  the human, `systemMessage` only) — names the next gate skill and the first typed items
+  off a FRESH signal only (§ Gate ladder below)
 
 > **The bright line (council canon, 2026-06-06):** a stage's terminal artifact is a
 > **SIGNAL** (ours) or a **DEPLOYED ARTIFACT** (gstack's). We own signals; we never
@@ -138,7 +139,7 @@ recoverable case and two real halts, so an automated chain stops only when it mu
 
 | Value | Meaning | `/lifecycle` routing |
 |-------|---------|----------------------|
-| `composition-skipped` | `/codex` or `/cso` was not run (e.g. `--no-gstack`) | **auto-recover**: next step is to re-run the skipped composition; not a human halt |
+| `composition-skipped` | Installed `/codex` or Core-10 `/review` was skipped (e.g. `--no-gstack`) | **auto-recover**: next step is to re-run the skipped composition; not a human halt |
 | `arch-ambiguity` | Architectural decision needs a human call | **hard halt** |
 | `judgment-slop` | Judgment-dependent slop; taste call needed | **hard halt** |
 
@@ -147,31 +148,34 @@ recoverable case and two real halts, so an automated chain stops only when it mu
 ## Reconciliation with gstack v1.57.5+ native verdicts
 
 As of **gstack v1.57.5** gstack ships its own event-sourced decision layer
-(`~/.gstack/projects/<slug>/decisions.jsonl` + `decisions.active.json`), and **v1.57.7**
-makes every plan/review end in a verdict line that blocks gstack's own approval gate;
-`/review` writes a machine verdict via `gstack-review-log` (`status: clean|issues_found`).
-Two independent gates that disagree would confuse `/ship`. The rule keeps **one accountable
-arbiter** without violating the SIGNAL-not-ARTIFACT bright line:
+(`~/.gstack/projects/<slug>/decisions.jsonl` — `decisions.active.json` is never read),
+**v1.57.7** makes every plan/review end in a verdict line, and **v1.111.0.0** exposes
+`bin/gstack-review-read` (`review_freshness`, `baseMergeOnly`, `rulingGap`) over
+`gstack-review-log` (`status: clean|issues_found`). Two independent gates that disagree
+would confuse `/gstack-ship`. The rule keeps **one accountable arbiter** without violating
+the SIGNAL-not-ARTIFACT bright line:
 
 1. **We stay the arbiter.** `/harness-review` derives `decision` from its OWN four-pillar
    findings. gstack's verdict is **read-only advisory context**, never an input that
    mechanically rewrites our decision and never an aggregate.
-2. **Surface, don't merge.** When the gstack layer is present, record it in the optional
+2. **Surface, don't merge.** When the gstack layer is present, prefer read-only
+   `bin/gstack-review-read` (fallback: `gstack-review-log`), record it in the optional
    `gstack_context` object (small, within the ≤500-byte cap), e.g.
-   `{"present":true,"review_status":"issues_found","currency":"current","source":"gstack-review-log"}`,
-   and show both verdicts side-by-side in the report text. **Currency (v3.10.0):** gstack's
+   `{"present":true,"review_status":"issues_found","currency":"current","source":"gstack-review-read"}`,
+   and show both verdicts side-by-side in the report text. **Currency (v3.10.0+):** gstack's
    review records are content-addressed (`wtree` = working-tree fingerprint from
-   `bin/gstack-wtree`); a record whose `wtree` differs from the live one is STALE and is
-   treated as absent — loudly (`verdict-stale`), never as agreement or divergence.
+   `gstack_wtree_stamp` / `bin/gstack-wtree`); a record whose `wtree` differs from the live
+   one is STALE and is treated as absent — loudly (`verdict-stale`), never as agreement or
+   divergence.
 3. **Agree ⇒ pass through.** If gstack and our pass agree on direction (both block or both
    allow), emit our `decision` unchanged.
 4. **Diverge ⇒ halt for judgment.** If they point opposite directions (e.g. we'd `APPROVE`
-   but `gstack-review-log` is `issues_found`, or vice-versa), emit
+   but gstack's review verdict is `issues_found`, or vice-versa), emit
    `decision=NEEDS_HUMAN`, `needs_human_kind=judgment-slop`, and name the disagreement in
    `reason`. A human reconciles; we never silently override either system.
-5. **Read-only + graceful degrade.** We only *read* gstack paths (`gbrain`/glob), never
-   write them. Absence of the gstack layer ⇒ `gstack_context` is `null`/omitted and our
-   signal stands alone (unchanged behavior for gstack < v1.57.5).
+5. **Read-only + graceful degrade.** We only *read* gstack paths (`gbrain`/glob/read-only
+   `bin/gstack-review-read`), never write them. Absence of the gstack layer ⇒ `gstack_context`
+   is `null`/omitted and our signal stands alone (unchanged behavior for gstack < v1.57.5).
 
 `gstack_context` is an **optional** field ⇒ `schema_version` stays `1` (consumers that
 don't read it are unaffected; the versioning policy below covers this).
@@ -190,30 +194,36 @@ hands to the next Generator turn:
 | `failures[]` (verify.jsonl) | array ≤10, ≤4 KB | `{check: lint\|build\|test\|arch, id: "<test name \| file:line>", task_id: "<plan tasks[].id>"\|null, message: "<≤80 chars>"}` — the RED twin of `findings[]`; `reason` == `failures[0].message` verbatim |
 
 Consumers: the gate ladder (RED rung: first ≤3 `failures[].id`; REQUEST_CHANGES rung: first
-≤3 `findings[].fingerprint`), `/lifecycle` (`REQUEST_CHANGES` routing — a count is not a
+≤2 `fingerprint (fix)` pairs), `/lifecycle` (`REQUEST_CHANGES` routing — a count is not a
 work item; `recover` retries `failures[].task_id`), `/verify`'s recurring-failure jq over
-`failures[].id`, `/harness-dashboard` velocity, and the Stop termination sensor
-(`verify.jsonl`: three consecutive `RED` with the same `reason` ⇒ the loop is not
-converging; it names `/investigate` / `/encode-mistake`, never another `/verify` — so
-producers keep `reason` stable for the same failure).
+`failures[].id`, `/harness-dashboard` velocity, and the **3-RED non-convergence sensor**
+(`verify.jsonl`: three consecutive `RED` records sharing the same typed key
+`(.failures[0].id // .reason)` ⇒ emitted on **both** `SessionStart` and `Stop` /
+Antigravity `PostInvocation`, capped ≤220 chars, naming fresh-context root-cause isolation
+or `/encode-mistake`, never another `/verify`).
 
 ## Gate ladder — ONE mapping, two renderings (`hooks/doc-drift-check.sh`)
 
 Rendered at `SessionStart` (startup / resume / compact / fork) into the MODEL's context and
-at `Stop` for the HUMAN (`systemMessage` only — at Stop an `additionalContext` key would
-CONTINUE the turn under the platform's 8-continuation cap; a hook that NAMES the next skill
-never does that, and a re-entry turn — `stop_hook_active` — gets zero bytes). Rungs, first
-match wins, each riding a FRESH signal (`signal_fresh`): stale WARN → `composition-skipped`
-(re-run the composition) → **APPROVE = the pre-ship check** (`signal_fresh verify-latest.json
-GREEN --advance && signal_fresh review-latest.json APPROVE --advance` ⇒ `SHIP GATE: pass —
-next: gstack /ship`; APPROVE without a GREEN at HEAD names `/verify`, never `/ship`; a dirty
-tree WARNs) → REQUEST_CHANGES (first ≤3 `findings[].fingerprint` — fix, then `/verify`) →
-hard NEEDS_HUMAN (`arch-ambiguity` / `judgment-slop` / kind absent — no automated step) →
-RED (first ≤3 `failures[].id`) → YELLOW (its `reason`) → GREEN with no newer review
-(`/harness-review`) → an active plan with in-progress tasks and no verify at HEAD
-(`/verify --plan <id>` — the execute→verify push that needs no model-written JSON). Stop
-additionally carries doc drift and the termination sensor; the gate line is assembled first
-so the 400-char cap never trims the hand-off.
+at Claude `Stop` / Antigravity `PostInvocation` for the HUMAN (`systemMessage` only — at
+Claude `Stop` an `additionalContext` key would CONTINUE the turn under the platform's
+8-continuation cap, and Antigravity omits `metadata` / never forces continuation; a
+`stop_hook_active` re-entry gets zero bytes). Rungs, **first match wins** (v3.12.0
+precedence fixes stale-review shadowing of fresh verify states):
+1. **3-RED non-convergence** (typed key `(.failures[0].id // .reason)` ⇒ isolate root cause in fresh context or `/encode-mistake`)
+2. **fresh `verify RED`** (first ≤3 `failures[].id`)
+3. **stale `verify`** WARN (re-run `/verify`)
+4. **`composition-skipped`** (re-run the skipped composition)
+5. **APPROVE = the pre-ship check** (`signal_fresh verify-latest.json GREEN --advance && signal_fresh review-latest.json APPROVE --advance` ⇒ `SHIP GATE: pass — next: gstack /gstack-ship`; APPROVE without a GREEN at HEAD names `/verify`, never `/gstack-ship`; a dirty tree WARNs)
+6. **`REQUEST_CHANGES`** (first ≤2 `fingerprint (fix)` pairs — fix, then `/verify`)
+7. **hard `NEEDS_HUMAN`** (`arch-ambiguity` / `judgment-slop` / kind absent — no automated step)
+8. **fresh `verify YELLOW`** (its `reason`)
+9. **fresh `verify GREEN`** with no newer review (`/harness-review` — supersedes any older stale review)
+10. **stale `review`** WARN (re-run `/harness-review`)
+11. **active plan** with in-progress tasks and no verify at HEAD (`/verify --plan <id>`).
+
+Stop / `PostInvocation` additionally carries doc drift; the gate line is assembled first so
+the 400-char cap never trims the hand-off.
 
 ## Native consumers
 
@@ -229,16 +239,16 @@ so the 400-char cap never trims the hand-off.
 
 ## Pre-ship check — the ladder's APPROVE rung (our-side convention)
 
-No evidence confirms gstack `/ship` reads these signals (verified again against gstack
-v1.84.1 source, 2026-09-11: zero references outside gstack's own tests — ASSERTED is the
-confirmed state, not a probe miss). The gate is OUR side's convention, rendered by the gate
-ladder's APPROVE rung — `signal_fresh verify-latest.json GREEN --advance && signal_fresh
-review-latest.json APPROVE --advance` ⇒ `SHIP GATE: pass`. One mapping, one predicate, no
-parallel snippet to paste. The one bilateral surface is gstack's own `bin/gstack-verify-gate`
-(Stop hook, opt-in, `--trust`-gated, fail-open, 3 bounded re-entries) reading
-`<!-- gstack:verify: <cmd> -->` from the PROJECT's CLAUDE.md — `/harness-init` EXPORTS that
-line from the confirmed test command (ours→gstack); `/verify` reads the commands table as
-primary and the marker only as a named fallback.
+No evidence confirms gstack `/gstack-ship` reads these signals (re-verified against gstack
+v1.111.0.0 source, 2026-12-13: zero references to `verify-latest` or `review-latest` —
+`ASSERTED` is the confirmed state, not a probe miss). The gate is OUR side's convention,
+rendered by the gate ladder's APPROVE rung — `signal_fresh verify-latest.json GREEN
+--advance && signal_fresh review-latest.json APPROVE --advance` ⇒ `SHIP GATE: pass`. One
+mapping, one predicate, no parallel snippet to paste. The one bilateral surface is gstack's
+own `bin/gstack-verify-gate` (Stop hook, opt-in, `--trust`-gated, fail-open, 3 bounded
+re-entries) reading `<!-- gstack:verify: <cmd> -->` from the PROJECT's CLAUDE.md —
+`/harness-init` EXPORTS that line from the confirmed test command (ours→gstack); `/verify`
+reads the commands table as primary and the marker only as a named fallback.
 
 ## Persisting a `/harness-audit` result — the ONLY sanctioned recipe
 
@@ -252,17 +262,19 @@ writes ONLY `signal` to the signal file (≤500 bytes), and `signal` + `findings
 `confirmed`, mapped to the history-log shape above) to the history log:
 
 ```bash
-_t=$(git rev-parse --show-toplevel 2>/dev/null || echo ""); _r=""; for _p in "${CLAUDE_PLUGIN_ROOT:-}" "${AGY_PLUGIN_ROOT:-}" "$_t" "${_t:+$_t/.agents/plugins/oh-my-agents}" . .agents/plugins/oh-my-agents .. ../.agents/plugins/oh-my-agents "${HOME:+$HOME/.gemini/config/plugins/oh-my-agents}" "${HOME:+$HOME/.gemini/antigravity-cli/config/plugins/oh-my-agents}"; do [ -n "$_p" ] && [ "$_p" != "/" ] && [ -f "$_p/hooks/lib/common.sh" ] && { _r="$_p"; break; }; done; [ -n "$_r" ] && source "$_r/hooks/lib/common.sh" || { echo "ERROR: oh-my-agents common.sh not found" >&2; exit 1; }
+_t=$(git rev-parse --show-toplevel 2>/dev/null || echo ""); _r=""; for _p in "${PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}" "${AGY_PLUGIN_ROOT:-}" "$_t" "${_t:+$_t/.agents/plugins/oh-my-agents}" . .agents/plugins/oh-my-agents .. ../.agents/plugins/oh-my-agents "${HOME:+$HOME/.gemini/config/plugins/oh-my-agents}" "${HOME:+$HOME/.gemini/antigravity-cli/config/plugins/oh-my-agents}"; do [ -n "$_p" ] && [ "$_p" != "/" ] && [ -f "$_p/hooks/lib/common.sh" ] && { _r="$_p"; break; }; done; [ -n "$_r" ] && source "$_r/hooks/lib/common.sh" || { echo "ERROR: oh-my-agents common.sh not found" >&2; exit 1; }
 ROOT=$(harness_root) && ensure_harness_dir "$ROOT" signals metrics || exit 1   # rule project-root
 worktree_dirty "$ROOT" && { echo "refusing: uncommitted changes since the audit"; exit 1; }
+WTREE=$(gstack_wtree_stamp "$ROOT" || true)
 python3 -c '
 import json, subprocess, sys, datetime
 ret = json.load(open(sys.argv[1]))          # the WHOLE returned object, saved to a file
 root = sys.argv[2]
+wtree = sys.argv[3]
 sig = ret["signal"]; sig.pop("_persistence", None)
 sig["timestamp"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 sig["commit"] = subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
-# optional: sig["wtree"] = <bin/gstack-wtree output> — same rule as /verify (executable AND ledger dirs gitignored)
+if wtree: sig["wtree"] = wtree
 sig["reason"] = ("source:harness-audit " + sig.get("reason", ""))[:120]
 open(root + "/.claude/signals/review-latest.json", "w").write(json.dumps(sig))
 order = {"P0": 0, "P1": 1, "P2": 2}
@@ -270,7 +282,7 @@ findings = [{"fingerprint": "%s:%s:%s" % (f["file"], f.get("line") or "0", f["di
              "severity": f["severity"], "tag": "[HARNESS]", "fix": f["title"][:80]}
             for f in sorted(ret.get("confirmed", []), key=lambda f: order.get(f["severity"], 9))[:10]]
 print(json.dumps(dict(sig, findings=findings)))
-' /path/to/returned.json "$ROOT" > /tmp/audit-history.json \
+' /path/to/returned.json "$ROOT" "$WTREE" > /tmp/audit-history.json \
 && append_history_record "$ROOT/.claude/metrics" reviews.jsonl "$(cat /tmp/audit-history.json)"
 ```
 
@@ -285,4 +297,6 @@ Anchors: [docs/TEAM-DISCUSSION-2026-06-06.md](TEAM-DISCUSSION-2026-06-06.md) (Ga
 [docs/TEAM-DISCUSSION-2026-09-04.md](TEAM-DISCUSSION-2026-09-04.md) (dirty-tree clause, history-log
 schema, termination sensor, currency), [docs/TEAM-DISCUSSION-2026-09-11.md](TEAM-DISCUSSION-2026-09-11.md)
 (`signal_fresh` + `wtree`, the gate ladder as the pre-ship check, `failures[]`, computed
-review decision, native consumers).
+review decision, native consumers), [docs/TEAM-DISCUSSION-2026-12-13.md](TEAM-DISCUSSION-2026-12-13.md)
+(gstack v1.111.0.0 Core-10 + `/gstack-ship`, `bin/gstack-review-read`, typed 3-RED sensor,
+gate-ladder precedence fix, Antigravity `PostInvocation` + `PLUGIN_ROOT`).

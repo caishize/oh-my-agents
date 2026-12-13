@@ -13,9 +13,9 @@
 #     The APPROVE rung IS the pre-ship check: verify GREEN AND review APPROVE, both at HEAD,
 #     clean tree. It NAMES the next skill; it never invokes one (rule no-orchestration).
 # (2) Doc drift (Stop only): recently modified source files vs the docs that describe them.
-# (3) Termination sensor (Stop only): three consecutive RED verify records with the SAME
-#     reason ⇒ the loop is not converging; name /investigate or /encode-mistake instead of
-#     another /verify. A sensor, never a controller — it never exits 2.
+# (3) Termination sensor (SessionStart + Stop): three consecutive RED verify records with
+#     the same typed key (.failures[0].id // .reason) ⇒ loop is not converging; isolate root
+#     cause in fresh context or run /encode-mistake, never another /verify. Sensor only.
 #
 # Claude Code passes hook input as JSON on stdin:
 #   { "hook_event_name": "Stop"|"SessionStart", "session_id": "...", "cwd": "...",
@@ -62,11 +62,12 @@ METRICS_DIR=""
 [ -d "$PROJECT_DIR/.claude/metrics" ] && METRICS_DIR="$PROJECT_DIR/.claude/metrics"
 
 # --- Gate ladder (advisory; the transition mapping source is docs/SIGNALS.md) ---
-# Order: stale WARNs → recoverable composition skip → APPROVE (= pre-ship check) →
-# REQUEST_CHANGES (first fixes) → hard NEEDS_HUMAN → RED (first failures) → YELLOW →
-# GREEN-no-review → plan changed since the last verify. First match wins; each rung is one
-# line and rides a FRESH signal only. Work lists come from the typed history logs
-# (findings[] / failures[], docs/SIGNALS.md) — never invented.
+# Precedence: typed 3-RED non-convergence → fresh verify RED → stale verify WARN →
+# recoverable composition-skipped → fresh review APPROVE (= pre-ship check) →
+# fresh review REQUEST_CHANGES (first ≤2 fingerprint (fix)) → fresh review NEEDS_HUMAN →
+# fresh verify YELLOW → fresh verify GREEN (no newer fresh review ⇒ /harness-review,
+# superseding older stale review) → stale review WARN → active plan rung.
+# First match wins; each rung is one line and rides a FRESH signal only.
 GATE_NUDGE=""
 SIG_DIR="$PROJECT_DIR/.claude/signals"
 V_SIG="$SIG_DIR/verify-latest.json"; R_SIG="$SIG_DIR/review-latest.json"
@@ -79,8 +80,8 @@ if command -v jq >/dev/null 2>&1; then
     R_REASON=$(signal_fresh "$REPO_ROOT" review-latest.json || true)
     V_FRESH=0; [ -n "$V_DEC" ] && [ -z "$V_REASON" ] && V_FRESH=1
     R_FRESH=0; [ -n "$R_DEC" ] && [ -z "$R_REASON" ] && R_FRESH=1
-    # "no newer review": the verify signal is the latest verdict on this tree
-    V_LATEST=0; { [ ! -f "$R_SIG" ] || [ "$V_SIG" -nt "$R_SIG" ]; } && V_LATEST=1
+    # "no newer review": no fresh review exists at HEAD, or verify is newer than review
+    V_LATEST=0; { [ "$R_FRESH" = 0 ] || [ "$V_SIG" -nt "$R_SIG" ]; } && V_LATEST=1
 
     # First ≤3 typed items from a history log's last line — the hand-back to the next turn.
     first_items() {   # $1 = file, $2 = jq expression yielding strings
@@ -92,11 +93,33 @@ if command -v jq >/dev/null 2>&1; then
         local why; why=$(jq -r '.reason // ""' "$V_SIG" 2>/dev/null || echo "")
         printf '%s' "${ids:-${why:-failures[] missing, see verify.jsonl}}"
     }
+    review_fix_items() {   # first ≤2 "fingerprint (fix)" pairs for direct next-turn action
+        [ -n "$METRICS_DIR" ] && [ -f "$METRICS_DIR/reviews.jsonl" ] || return 0
+        tail -1 "$METRICS_DIR/reviews.jsonl" 2>/dev/null \
+            | jq -r '.findings[:2][]? | if (.fix // "") != "" then "\(.fingerprint) (\(.fix[:48]))" else .fingerprint end' 2>/dev/null \
+            | paste -sd '; ' - || true
+    }
 
-    if [ -n "$V_DEC" ] && [ "${V_REASON#stale}" != "$V_REASON" ]; then
+    # Typed 3-RED termination sensor (both SessionStart & Stop; docs/SIGNALS.md).
+    # Matches 3 consecutive RED entries on (.failures[0].id // .reason) so line-number drift
+    # doesn't reset the counter. Kept ≤220 chars so emit_advisory never clips it.
+    if [ -n "$METRICS_DIR" ] && [ -f "$METRICS_DIR/verify.jsonl" ]; then
+        LAST3=$(tail -3 "$METRICS_DIR/verify.jsonl" 2>/dev/null \
+            | jq -r 'select(.decision=="RED") | (.failures[0].id // .reason // "")' 2>/dev/null || echo "")
+        if [ "$(printf '%s\n' "$LAST3" | grep -c .)" -eq 3 ] && [ "$(printf '%s\n' "$LAST3" | sort -u | wc -l | tr -d ' ')" -eq 1 ]; then
+            SAME_KEY=$(printf '%s\n' "$LAST3" | head -1 | cut -c1-80)
+            GATE_NUDGE="Gate state: 3 consecutive RED (${SAME_KEY}) — not converging; isolate root cause in fresh context or run /encode-mistake, not /verify"
+        fi
+    fi
+
+    if [ -n "$GATE_NUDGE" ]; then
+        : # 3-RED non-convergence wins above all verify/review rungs
+    elif [ "$V_FRESH" = 1 ] && [ "$V_DEC" = "RED" ] && [ "$R_FRESH" = 1 ] && [ "$R_DEC" = "APPROVE" ]; then
+        GATE_NUDGE="Gate state: review APPROVE but verify is not GREEN at HEAD (RED — first failures: $(red_items)) — fix, then /verify"
+    elif [ "$V_FRESH" = 1 ] && [ "$V_DEC" = "RED" ]; then
+        GATE_NUDGE="Gate state: verify RED — first failures: $(red_items) — fix, then /verify"
+    elif [ -n "$V_DEC" ] && [ "${V_REASON#stale}" != "$V_REASON" ]; then
         GATE_NUDGE="WARN: verify-latest.json is stale ($V_REASON) — re-run /verify"
-    elif [ -n "$R_DEC" ] && [ "${R_REASON#stale}" != "$R_REASON" ]; then
-        GATE_NUDGE="WARN: review-latest.json is stale ($R_REASON) — re-run /harness-review"
     elif [ "$R_DEC" = "NEEDS_HUMAN" ] && [ "$R_KIND" = "composition-skipped" ]; then
         GATE_NUDGE="Gate state: review NEEDS_HUMAN (composition-skipped) — next: re-run /harness-review with gstack composition enabled"
     elif [ "$R_FRESH" = 1 ] && [ "$R_DEC" = "APPROVE" ]; then
@@ -104,25 +127,23 @@ if command -v jq >/dev/null 2>&1; then
         # clean tree. APPROVE alone never names the irreversible step.
         if signal_fresh "$REPO_ROOT" verify-latest.json GREEN --advance >/dev/null \
            && signal_fresh "$REPO_ROOT" review-latest.json APPROVE --advance >/dev/null; then
-            GATE_NUDGE="SHIP GATE: pass (verify GREEN + review APPROVE at HEAD, clean tree) — next: gstack /ship"
+            GATE_NUDGE="SHIP GATE: pass (verify GREEN + review APPROVE at HEAD, clean tree) — next: gstack /gstack-ship"
         elif worktree_dirty "$REPO_ROOT"; then
-            GATE_NUDGE="WARN: review APPROVE but the working tree has uncommitted changes since the verdict — commit, then re-run /verify and /harness-review before /ship"
-        elif [ "$V_FRESH" = 1 ] && [ "$V_DEC" = "RED" ]; then
-            GATE_NUDGE="Gate state: review APPROVE but verify is not GREEN at HEAD (RED — first failures: $(red_items)) — fix, then /verify"
+            GATE_NUDGE="WARN: review APPROVE but the working tree has uncommitted changes since the verdict — commit, then re-run /verify and /harness-review before /gstack-ship"
         else
             GATE_NUDGE="Gate state: review APPROVE but verify is not GREEN at HEAD (${V_DEC:-absent}) — run /verify"
         fi
     elif [ "$R_FRESH" = 1 ] && [ "$R_DEC" = "REQUEST_CHANGES" ]; then
-        FIXES=$(first_items reviews.jsonl '.findings[]?.fingerprint // empty')
+        FIXES=$(review_fix_items)
         GATE_NUDGE="Gate state: review REQUEST_CHANGES — first fixes: ${FIXES:-findings[] missing, see reviews.jsonl} — fix, then /verify"
     elif [ "$R_FRESH" = 1 ] && [ "$R_DEC" = "NEEDS_HUMAN" ]; then
         GATE_NUDGE="Gate state: review NEEDS_HUMAN (${R_KIND:-kind absent}) — human decision required; no automated step"
-    elif [ "$V_FRESH" = 1 ] && [ "$V_DEC" = "RED" ] && [ "$V_LATEST" = 1 ]; then
-        GATE_NUDGE="Gate state: verify RED — first failures: $(red_items) — fix, then /verify"
     elif [ "$V_FRESH" = 1 ] && [ "$V_DEC" = "YELLOW" ]; then
         GATE_NUDGE="Gate state: verify YELLOW ($(jq -r '.reason // "see verify.jsonl"' "$V_SIG" 2>/dev/null)) — confirm or fix, then /verify"
     elif [ "$V_FRESH" = 1 ] && [ "$V_DEC" = "GREEN" ] && [ "$V_LATEST" = 1 ]; then
         GATE_NUDGE="Gate state: verify GREEN with no newer review — next: /harness-review"
+    elif [ -n "$R_DEC" ] && [ "${R_REASON#stale}" != "$R_REASON" ]; then
+        GATE_NUDGE="WARN: review-latest.json is stale ($R_REASON) — re-run /harness-review"
     fi
 
     # Plan rung (lowest priority): an active plan with in-progress work that no verify at
@@ -150,17 +171,6 @@ if [ "$EVENT" = "SessionStart" ]; then
     fi
     emit_advisory SessionStart "$MSG"
     exit 0
-fi
-
-# --- Termination sensor (Stop only; docs/SIGNALS.md no-change-cycle rule) ---
-# Three consecutive RED records with the SAME reason means another /verify will not help.
-# Reads the history log only; never exits 2 — a sensor, never a controller.
-if command -v jq >/dev/null 2>&1 && [ -n "$METRICS_DIR" ] && [ -f "$METRICS_DIR/verify.jsonl" ]; then
-    LAST3=$(tail -3 "$METRICS_DIR/verify.jsonl" 2>/dev/null | jq -r 'select(.decision=="RED") | .reason // ""' 2>/dev/null || echo "")
-    if [ "$(printf '%s\n' "$LAST3" | grep -c .)" -eq 3 ] && [ "$(printf '%s\n' "$LAST3" | sort -u | wc -l | tr -d ' ')" -eq 1 ]; then
-        SAME_REASON=$(printf '%s\n' "$LAST3" | head -1)
-        GATE_NUDGE="Gate state: 3 consecutive RED with identical reason (${SAME_REASON}) — the loop is not converging; next: /investigate (gstack) or /encode-mistake, not another /verify"
-    fi
 fi
 
 # Get files modified in the last commit or staged
@@ -305,23 +315,10 @@ if [ -d "$REPO_ROOT" ]; then
     done < <(find "$REPO_ROOT" -maxdepth 5 -name "CLAUDE.md" -not -path "*/.git/*" -not -path "*/node_modules/*" -not -path "*/vendor/*" -not -path "*/.next/*" -not -path "*/dist/*" -not -path "*/.claude/gstack-rendered/*" 2>/dev/null || true)
 fi
 
-# 5. Check if active execution plans reference modified files
-if [ -d "$REPO_ROOT/docs/exec-plans/active" ]; then
-    while IFS= read -r plan_file; do
-        [ -z "$plan_file" ] && continue
-        PLAN_NAME=$(basename "$plan_file")
-        while IFS= read -r file; do
-            [ -z "$file" ] && continue
-            if grep -qF "$file" "$plan_file" 2>/dev/null; then
-                WARNINGS="${WARNINGS}Modified file '${file}' is referenced in active plan '${PLAN_NAME}'.\n"
-                WARNINGS="${WARNINGS}   Review plan status: docs/exec-plans/active/${PLAN_NAME}\n\n"
-                break
-            fi
-        done <<< "$CHANGED_FILES"
-    done < <(find "$REPO_ROOT/docs/exec-plans/active" -type f -name "*.json" -o -name "*.md" 2>/dev/null || true)
-fi
-
-# 6. Warn if a new directory with 5+ files was created without a CLAUDE.md
+# 5. Warn if a new directory with 5+ files was created without a CLAUDE.md
+# (Former Check 5 — warning on every edit to a file listed in an active plan — was retired
+# in v3.12.0: editing planned files is normal execution, and the gate ladder's plan rung
+# already handles the execute→verify push.)
 NEW_DIRS=$(git -C "$REPO_ROOT" diff --name-status HEAD 2>/dev/null | grep "^A" | awk '{print $2}' | xargs -I{} dirname {} 2>/dev/null | sort -u || true)
 while IFS= read -r dir; do
     [ -z "$dir" ] && continue

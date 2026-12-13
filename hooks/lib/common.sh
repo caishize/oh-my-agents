@@ -36,6 +36,8 @@ if [ -n "${BASH_SOURCE[0]:-}" ]; then
 fi
 if [ -n "$_OH_MY_AGENTS_SELF_ROOT" ] && [ -f "$_OH_MY_AGENTS_SELF_ROOT/hooks/lib/common.sh" ]; then
     OH_MY_AGENTS_ROOT="$_OH_MY_AGENTS_SELF_ROOT"
+elif [ -n "${PLUGIN_ROOT:-}" ] && [ "${PLUGIN_ROOT}" != "/" ] && [ -f "${PLUGIN_ROOT%/}/hooks/lib/common.sh" ]; then
+    OH_MY_AGENTS_ROOT="$(cd "${PLUGIN_ROOT}" 2>/dev/null && pwd -P)"
 elif [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ "${CLAUDE_PLUGIN_ROOT}" != "/" ] && [ -f "${CLAUDE_PLUGIN_ROOT%/}/hooks/lib/common.sh" ]; then
     OH_MY_AGENTS_ROOT="$(cd "${CLAUDE_PLUGIN_ROOT}" 2>/dev/null && pwd -P)"
 elif [ -n "${AGY_PLUGIN_ROOT:-}" ] && [ "${AGY_PLUGIN_ROOT}" != "/" ] && [ -f "${AGY_PLUGIN_ROOT%/}/hooks/lib/common.sh" ]; then
@@ -45,6 +47,7 @@ else
 fi
 if [ -n "$OH_MY_AGENTS_ROOT" ]; then
     export OH_MY_AGENTS_ROOT
+    export PLUGIN_ROOT="$OH_MY_AGENTS_ROOT"
     export CLAUDE_PLUGIN_ROOT="$OH_MY_AGENTS_ROOT"
     export AGY_PLUGIN_ROOT="$OH_MY_AGENTS_ROOT"
 fi
@@ -518,31 +521,112 @@ are_sibling_layers() {
 
 # --- gstack integration utilities ---
 
+# Validate a candidate gstack root directory (must be a directory or symlink to directory
+# containing VERSION, bin/, or llms.txt — prevents prefixed skill dirs like gstack-ship/
+# from shadowing the actual gstack installation root).
+_is_gstack_root() {
+    local p="${1:-}"
+    [ -n "$p" ] && [ -d "$p" ] || return 1
+    [ -f "$p/VERSION" ] || [ -d "$p/bin" ] || [ -f "$p/llms.txt" ]
+}
+
 # Detect gstack installation path (glob-based — gstack reorganizes; rule glob-over-exact-path).
-# Probes common install roots; no version-era exact path is baked in here.
+# Probes Antigravity (--host agy), workspace .agents, Gemini (--host gemini), and Claude roots,
+# honoring symlinks created by gstack ./setup and preferring exact <root>/gstack over gstack-*.
 # Sets: GSTACK_PATH (empty if not found)
 detect_gstack() {
     GSTACK_PATH=""
-    local candidates=()
-    local root
-    local base
-    base=$(harness_root)
-    for root in "$HOME/.claude/skills" "${base}/.claude/skills" "$HOME/.claude/plugins" "${base}/.claude/plugins"; do
+    local root p base
+    base=$(harness_root 2>/dev/null || echo "")
+    local roots=(
+        "$HOME/.gemini/antigravity-cli/skills"
+        "$HOME/.gemini/config/skills"
+        "$HOME/.agents/skills"
+        "$HOME/.gemini/skills"
+        "$HOME/.claude/skills"
+        "$HOME/.claude/plugins"
+    )
+    if [ -n "$base" ]; then
+        roots=(
+            "$HOME/.gemini/antigravity-cli/skills"
+            "${base}/.gemini/antigravity-cli/skills"
+            "${base}/.agents/skills"
+            "$HOME/.agents/skills"
+            "$HOME/.gemini/skills"
+            "${base}/.gemini/skills"
+            "$HOME/.gemini/config/skills"
+            "$HOME/.claude/skills"
+            "${base}/.claude/skills"
+            "$HOME/.claude/plugins"
+            "${base}/.claude/plugins"
+        )
+    fi
+    # Pass 1: exact <root>/gstack (dir or symlink) validated as a real gstack root.
+    for root in "${roots[@]}"; do
+        [ -d "$root" ] || continue
+        if _is_gstack_root "$root/gstack"; then
+            GSTACK_PATH="$root/gstack"
+            return 0
+        fi
+    done
+    # Pass 2: maxdepth-2 glob (dirs and symlinks) validated as a real gstack root.
+    for root in "${roots[@]}"; do
         [ -d "$root" ] || continue
         while IFS= read -r -d '' p; do
-            candidates+=("$p")
-        done < <(find "$root" -maxdepth 2 -type d -name 'gstack*' -print0 2>/dev/null || true)
+            if _is_gstack_root "$p"; then
+                GSTACK_PATH="$p"
+                return 0
+            fi
+        done < <(find "$root" -maxdepth 2 \( -type d -o -type l \) -name 'gstack*' -print0 2>/dev/null || true)
     done
-    if [ "${#candidates[@]}" -gt 0 ]; then
-        GSTACK_PATH="${candidates[0]}"
-        return 0
-    fi
     return 1
 }
 
+# Pure local-filesystem capability probe: is gstack skill <name> installed (Core-10 or opt-in pack)?
+# Checks host skill root siblings (<name>/, gstack-<name>/), inside $GSTACK_PATH, and project enclave.
+# Zero network, no hard-coded pack names (rule glob-over-exact-path).
+gstack_has_skill() {
+    local name="${1#/}"
+    [ -n "$name" ] || return 1
+    [ -n "${GSTACK_PATH:-}" ] || detect_gstack || return 1
+    local host_root base
+    host_root=$(dirname "$GSTACK_PATH")
+    base=$(harness_root 2>/dev/null || echo "")
+    local cand
+    for cand in \
+        "$host_root/$name/SKILL.md" \
+        "$host_root/gstack-$name/SKILL.md" \
+        "$GSTACK_PATH/$name/SKILL.md" \
+        "$GSTACK_PATH/skills/$name/SKILL.md" \
+        "${base:+$base/.claude/gstack-rendered/$name/SKILL.md}"; do
+        [ -n "$cand" ] && [ -f "$cand" ] && return 0
+    done
+    return 1
+}
+
+# Unified optional wtree stamp for /verify and /harness-review (mirrors signal_fresh).
+# Emits the live bin/gstack-wtree fingerprint ONLY when the binary is executable AND both
+# ledger dirs are gitignored (an un-ignored ledger would mutate the fingerprint on write).
+gstack_wtree_stamp() {
+    local root="${1:-}"
+    [ -n "$root" ] || root=$(harness_root 2>/dev/null || echo "")
+    [ -n "$root" ] || return 1
+    [ -n "${GSTACK_PATH:-}" ] || detect_gstack || return 1
+    [ -x "$GSTACK_PATH/bin/gstack-wtree" ] || return 1
+    git -C "$root" check-ignore -q .claude/signals/verify-latest.json 2>/dev/null || return 1
+    git -C "$root" check-ignore -q .claude/metrics/verify.jsonl 2>/dev/null || return 1
+    local fp=""
+    if command -v timeout >/dev/null 2>&1; then
+        fp=$(cd "$root" && timeout 2 "$GSTACK_PATH/bin/gstack-wtree" 2>/dev/null || echo "")
+    else
+        fp=$(cd "$root" && "$GSTACK_PATH/bin/gstack-wtree" 2>/dev/null || echo "")
+    fi
+    [ -n "$fp" ] || return 1
+    printf '%s' "$fp"
+}
+
 # ONE-CALL gstack detection for skills and hooks (the single detection implementation —
-# SKILL.md files source this via ${CLAUDE_PLUGIN_ROOT}/hooks/lib/common.sh and call it
-# instead of restating their own probe snippets).
+# SKILL.md files source this via hooks/lib/common.sh and call it instead of restating probes).
 # Sets: GSTACK_PATH, SLUG (and PROJECT_SLUG), GSTACK_PROJECTS, GSTACK_ANALYTICS, plus the
 # gbrain_detect() set (GBRAIN_WT, GBRAIN_LEARNINGS, GBRAIN_CLI, GBRAIN_REMOTE, GSTACK_TIMELINE…).
 # Returns 0 when gstack is present, 1 when absent (graceful degrade — never an error).

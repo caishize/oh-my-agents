@@ -1,9 +1,9 @@
 ---
 name: encode-mistake
-description: "Convert agent mistakes or expert preferences into permanent guardrails — lint rules, structural tests, hooks. Two modes: reactive (from failures) and proactive (from patterns you dislike). Aliases: 编码错误, 固化规则, 错误学习, 品味编码, 规则编码"
+description: "Turn agent mistakes or preferences into permanent guardrails (TASTE rules, hooks, lint, tests). Aliases: 编码错误, 固化规则"
 user-invocable: true
-argument-hint: "<description> [--proactive] [--hook-output] [--from-investigation <id>] [--from-gbrain [type] [n]]"
-allowed-tools: Read, Write, Edit, Glob, Grep, Bash, view_file, write_to_file, replace_file_content, multi_replace_file_content, find_by_name, grep_search, run_command
+argument-hint: "<description> [--proactive] [--hook-output] [--from-gbrain [type] [n]]"
+allowed-tools: Read, Write, Edit, Glob, Grep, Bash, write_file, edit_file, view_file, write_to_file, replace_file_content, multi_replace_file_content, find_by_name, grep_search, run_command
 ---
 
 # Encode Mistake
@@ -33,8 +33,6 @@ Take the description from `$ARGUMENTS` and create a permanent enforcement artifa
 **Flags:**
 - `--proactive` — Encode a preference/taste (no failure needed, just a pattern you dislike)
 - `--hook-output` — Treat input as raw hook error message
-- `--from-investigation <id>` — Auto-populate from gstack `/investigate` artifact in
-  `.claude/metrics/investigations.jsonl`
 - `--from-gbrain [<type>] [<n>]` — Scan gstack GBrain memory for unencoded
   observations and propose TASTE rules. `type` ∈ {`learning` (default), `eureka`,
   `retro`, `all`}; `n` defaults to 5. See **Step 0** below.
@@ -70,7 +68,7 @@ as `TYPE` (default `learning`), and the next token as `LIMIT` (default `5`).
 The deprecated alias `--from-gstack-learnings <n>` sets `TYPE=learning, LIMIT=<n>`.
 
 ```bash
-_t=$(git rev-parse --show-toplevel 2>/dev/null || echo ""); _r=""; for _p in "${CLAUDE_PLUGIN_ROOT:-}" "${AGY_PLUGIN_ROOT:-}" "$_t" "${_t:+$_t/.agents/plugins/oh-my-agents}" . .agents/plugins/oh-my-agents .. ../.agents/plugins/oh-my-agents "${HOME:+$HOME/.gemini/config/plugins/oh-my-agents}" "${HOME:+$HOME/.gemini/antigravity-cli/config/plugins/oh-my-agents}"; do [ -n "$_p" ] && [ "$_p" != "/" ] && [ -f "$_p/hooks/lib/common.sh" ] && { _r="$_p"; break; }; done; [ -n "$_r" ] && source "$_r/hooks/lib/common.sh" || { echo "ERROR: oh-my-agents common.sh not found" >&2; exit 1; }
+_t=$(git rev-parse --show-toplevel 2>/dev/null || echo ""); _r=""; for _p in "${PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}" "${AGY_PLUGIN_ROOT:-}" "$_t" "${_t:+$_t/.agents/plugins/oh-my-agents}" . .agents/plugins/oh-my-agents .. ../.agents/plugins/oh-my-agents "${HOME:+$HOME/.gemini/config/plugins/oh-my-agents}" "${HOME:+$HOME/.gemini/antigravity-cli/config/plugins/oh-my-agents}"; do [ -n "$_p" ] && [ "$_p" != "/" ] && [ -f "$_p/hooks/lib/common.sh" ] && { _r="$_p"; break; }; done; [ -n "$_r" ] && source "$_r/hooks/lib/common.sh" || { echo "ERROR: oh-my-agents common.sh not found" >&2; exit 1; }
 gstack_detect || true   # sets SLUG, GBRAIN_WT, GBRAIN_LEARNINGS, GBRAIN_CLI
 TYPE="${TYPE:-learning}"       # learning | eureka | retro | all (set by parsing above)
 LIMIT="${LIMIT:-5}"
@@ -286,13 +284,6 @@ Future agents will see:
 - **Never weaken existing checks** to reduce noise — fix false positive detection, not threshold
 - **Error messages must answer WHAT, WHERE, HOW, REF** — all four, always
 - **One mistake = one TASTE rule** — don't bundle unrelated fixes into one encoding
-- **`investigations.jsonl` is the ENCODE PROVENANCE LEDGER** (Osmani ratchet) — when
-  used with `/investigate`, write structured results to
-  `.claude/metrics/investigations.jsonl` with fields: `id`, `timestamp`, `error`,
-  `root_cause`, `files_involved`, `suggested_rule`, `encoded` (true/false). It makes
-  every TASTE rule traceable to the failure that motivated it. It is NOT a candidate
-  queue: `/lifecycle improve` sources candidates from gstack's durable observation
-  artifacts (gbrain learnings, decisions.jsonl) — scanning this ledger for candidates
-  was circular (only this skill writes it).
+- **Provenance lives in `docs/LINTING.md`** (`Origin:` field) — candidate observations come from gstack's durable artifacts (`--from-gbrain` / `learnings.jsonl` / `decisions.jsonl`), always human-gated
 - **Proactive mode is equally valid** — encoding expert taste before failures occur is
   more efficient than waiting for mistakes; use `--proactive` for preemptive encoding

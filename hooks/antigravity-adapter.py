@@ -23,8 +23,11 @@ Safety invariants:
 - Resolves each edit's owning workspace by canonical path containment across
   workspacePaths without ambient CLAUDE_PROJECT_DIR contamination.
 - Delivers execution-plan feedforward advisories to the model via PostToolUse ->
-  PreInvocation ephemeralMessage, and renders human-facing turn-end gate/drift
-  summaries via PostInvocation systemMessage (omitting metadata map to avoid agy 1.4.12 ScrubInternalFields panic, never forcing continuation).
+  PreInvocation systemMessage (omitting metadata map to avoid agy 1.4.12
+  ScrubInternalFields panic), and renders human-facing turn-end gate/drift
+  summaries via PostInvocation systemMessage (never forcing continuation).
+- Short-circuits advisory hooks inside GSTACK_SESSION_KIND=spawned subagents
+  while keeping PreToolUse blocking gates active.
 - Never emits permissionOverrides, auto_approve, overwrite, or bypass settings.
 - Stop returns {} and never emits {"decision": "continue"} (rule no-orchestration).
 """
@@ -774,6 +777,7 @@ def run_hook_script(
         "PROJECT_DIR_SOURCE",
     ):
         env.pop(key, None)
+    env["PLUGIN_ROOT"] = str(PLUGIN_ROOT)
     env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
     env["AGY_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -1032,6 +1036,8 @@ def handle_pre_tool_use(scripts: List[str]) -> int:
                 if is_art and script in PROJECT_ONLY_PRE_SCRIPTS:
                     continue
                 if script == "plan-validation-check.sh":
+                    if not _is_exec_plan_path(item["file_path"]):
+                        continue
                     tool_input = {
                         "file_path": item["file_path"],
                         "content": item["plan_content"],
@@ -1229,7 +1235,11 @@ def handle_post_tool_use(scripts: List[str]) -> int:
                 file_path = item["file_path"]
                 for script in scripts:
                     if script == "plan-validation-check.sh":
-                        if not _is_exec_plan_path(file_path) or not session_id:
+                        if (
+                            os.environ.get("GSTACK_SESSION_KIND") == "spawned"
+                            or not _is_exec_plan_path(file_path)
+                            or not session_id
+                        ):
                             continue
                         plan_text = ""
                         if os.path.isfile(file_path):
@@ -1285,7 +1295,7 @@ def handle_post_tool_use(scripts: List[str]) -> int:
 
 def handle_pre_invocation(_scripts: List[str]) -> int:
     payload, err = read_hook_stdin("PreInvocation")
-    if err or payload is None:
+    if err or payload is None or os.environ.get("GSTACK_SESSION_KIND") == "spawned":
         return emit_json({})
 
     session_id = payload.get("conversationId") or payload.get("session_id") or ""
@@ -1298,7 +1308,9 @@ def handle_pre_invocation(_scripts: List[str]) -> int:
             {
                 "injectSteps": [
                     {
-                        "ephemeralMessage": "\n\n".join(advisories),
+                        "systemMessage": {
+                            "systemMessage": "\n\n".join(advisories),
+                        }
                     }
                 ]
             }
@@ -1308,7 +1320,7 @@ def handle_pre_invocation(_scripts: List[str]) -> int:
 
 def handle_session_start(scripts: List[str]) -> int:
     payload, err = read_hook_stdin("SessionStart")
-    if err or payload is None:
+    if err or payload is None or os.environ.get("GSTACK_SESSION_KIND") == "spawned":
         return emit_json({})
 
     workspaces, ws_err = extract_canonical_workspaces(payload)
@@ -1390,7 +1402,7 @@ def _is_turn_end_invocation(payload: Dict[str, Any]) -> bool:
 
 def handle_post_invocation(scripts: List[str]) -> int:
     payload, err = read_hook_stdin("PostInvocation")
-    if err or payload is None:
+    if err or payload is None or os.environ.get("GSTACK_SESSION_KIND") == "spawned":
         return emit_json({})
 
     if not _is_turn_end_invocation(payload):
