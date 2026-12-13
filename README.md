@@ -1,115 +1,211 @@
 # oh-my-agents for Codex
 
-专用于 Codex 的 `codex` 分支（`4.0.0-codex.3`）。Claude Code 版本保留在 `main`。
-围绕架构约束、文档、可观测性和熵管理，提供 **11 个技能、原生 Hook 和质量决策信号**。
+**直接说要改什么。** Codex 在当前会话中根据需求选择工作流，拆分可并行的任务，实施改动，运行项目检查，再把失败用例和独立评审意见交回修复。
+
+`codex` 分支 · `4.0.0-codex.3` · 11 个技能 · 原生 Hook · 可选的 gstack 与 Claude Code 产物交接
+
+[安装](#安装) · [Tina 案例](#tina-跨日调度案例) · [团队编排](#动态团队编排) · [修正循环](#自我循环修正) · [跨工具协作](#与-gstack-和-claude-code-协作) · [交付物](#交付物如何自动衔接)
+
+## 从一句需求开始
+
+| 你在 Codex 中说 | 工作流如何响应 |
+|---|---|
+| 帮我修复重复点击升级按钮会提交两次的问题。 | 明确验收条件，复现、修复、回归测试、独立评审，报告门禁结果 |
+| 员工列表要支持按状态筛选，前后端一起改，保留上次选择。 | 拆分接口、前端和联调任务，按依赖与文件范围安排执行 |
+| 继续完成 plan-checkout。 | 核对已有计划、代码差异和在途任务，继续尚未验收的工作 |
+| 只分析为什么会重复提交，先别改代码。 | 只读诊断。只要方案、评审、测试或进度时，也只执行所请求的部分 |
+
+无需输入 `lifecycle run`。Codex 根据已加载的技能描述和用户意图选择流程，原有显式调用仍然兼容。
+插件没有常驻调度器。结束会话后不会在后台继续派工，也不会自动提交、推送、合并或部署。
 
 ## 安装
 
-需要支持插件的 Codex CLI（已验证 `0.162.1`）、Bash、Git、jq 和 Python 3.10+。
-在 macOS 上还需要提供 `flock`，用于锁定 JSONL 日志写入。
-
-从本地的 codex 分支安装：
+需要支持插件的 Codex CLI、Bash、Git、jq、Python 3.10+ 和 `flock`。CI 使用 Codex CLI `0.162.1`。macOS 需另行提供 `flock`。
 
 ```bash
-cd /path/to/oh-my-agents
+codex plugin marketplace add caishize/oh-my-agents --ref codex
+codex plugin add oh-my-agents@oh-my-agents-codex
+codex plugin list --json
+```
+
+重新打开 Codex 会话，核对插件版本，按宿主提示检查并信任 Hook。要为已有项目补齐 `AGENTS.md`、分层规则和检查配置，可显式使用 `$oh-my-agents:harness-init --quick`。日常研发无需重复初始化。
+
+<details>
+<summary>本地安装、仅加载技能与升级排查</summary>
+
+从本地仓库的 `codex` 分支安装时，在仓库根目录执行以下命令。
+
+```bash
 codex plugin marketplace add .
 codex plugin add oh-my-agents@oh-my-agents-codex
 codex plugin list --json
 ```
 
-直接从 GitHub 的 Codex 专用分支安装：
+仅加载技能时，把完整仓库放到目标项目的 `.agents/skills/oh-my-agents/` 下，保留共享脚本、模板和文档。
+此方式不注册插件 Hook，显式调用使用 `$verify` 等不带插件前缀的名称。
+
+如果普通需求没有触发工作流，先核对当前会话能否发现 `lifecycle`，再检查是否固定了旧提交、存在多份安装或禁用了隐式调用。
+更新安装来源后刷新或重新安装，再打开新会话。不同宿主的语义选择和 Hook 支持可能不同。详见 [Codex 兼容性](docs/CODEX.md)。
+
+</details>
+
+## Tina 跨日调度案例
+
+这是一次**真实缺陷的离线重放**。使用修复前的调度模块和对应的回归测试，在隔离项目中加载新版技能。给 Codex 的消息没有指定技能、测试命令或评审步骤。
+
+> Tina 启动时如果正好跨过 UTC 午夜，同一批定时任务会落在不同日期，成本汇总和用量提醒可能隔 25 小时。帮我修复这个问题，保持原有时间规则和幂等键格式。
+
+假设第一项任务在 12 月 31 日 23:59:59 计算“明天 01:00”，第二项在 1 月 1 日 00:00:00 计算“明天 02:00”。
+前者得到 1 月 1 日 01:00，后者得到 1 月 2 日 02:00。两项任务各自的计算都符合规则，合在一起却相隔 **25 小时**。
+
+| 环节 | 最终一轮观察到的结果 | 交给下一步的内容 |
+|---|---|---|
+| 识别需求 | Codex 选中 `lifecycle`，读取当前状态。单个服务即可修复 | 同批任务共用时间基准，两项任务相隔 1 小时，保持幂等键格式 |
+| 复现 | 5 项通过、1 项失败。测试期望只读取一次时间，实际读取了 5 次 | 可重复触发的失败断言 |
+| 实施 | 启动时只取一次 UTC 时间，整批任务使用同一个值 | 仅调度服务的差异，保留原有调度规则 |
+| 验证 | 6/6 通过，服务 lint 通过。额外跨年检查覆盖启用可选采集时的 8 项任务 | 本次适用检查为测试和 lint，验证记录为 `GREEN` |
+| 独立复核 | 评审记录为 `APPROVE`。另一个只读会话核对了相同差异，比较开关两种状态下的执行时间和幂等键 | 未发现阻塞问题。数据库行为只通过模拟与 SQL 编译检查 |
+| 交付门禁 | 隔离环境保留未提交改动，门禁返回 `stale:dirty` | **修复已验证，尚不可发布**。获得提交授权后，对最终提交重新验证和评审 |
+
+另一次只问“为什么会相隔 25 小时”，并要求不改代码、不跑测试。Codex 只读取了相关代码。
+本例没有调用 Claude Code 或 gstack，没有实测多路并行、线上数据库并发或生产发布。复现方法见[自然语言验收](docs/TESTING.md#natural-language-acceptance)。
+
+## 动态团队编排
+
+工作流把规划、实施和独立评估分成三种职责。小修复可以由主会话完成规划与实施，再交独立评估者复核。
+多任务需求才按可用并发数和任务依赖分派。宿主需支持并允许委派，否则实施阶段顺序执行。
+
+| 职责 | 收到什么 | 交回什么 |
+|---|---|---|
+| 协调者 / Planner | 用户目标、项目约束、现有计划、可复用的外部材料 | 验收条件、任务依赖、读写范围和当前批次。统一维护计划和决策记录 |
+| 实施者 / Generator | 当前任务、上游结果、允许修改的文件、回归用例 | 修改路径、复现步骤、实际命令、退出码、测试数量和剩余风险 |
+| 独立评估者 / Evaluator | 基线到当前版本的完整差异、验收条件、项目规则及本轮验证结果 | 可复现的问题、严重级别、修复建议和未决事项。实施者不能给自己签发独立通过 |
+
+### 示例：两个并发名额如何安排四项任务
+
+以员工筛选为例。接口约定已确定，前端可以先使用约定的模拟数据。下表演示[批次选择器](scripts/batch.py)如何处理同一份计划。
+
+| 任务 | 阶段 | 写入范围 | 依赖与调度结果 |
+|---|---|---|---|
+| A 实现筛选接口 | 1 | `api/employees.py` | 首批执行 |
+| B 实现状态选择器 | 1 | `web/Filter.tsx` | 与 A 并行 |
+| C 保存上次选择 | 1 | `web/Filter.tsx` | 与 B 写同一文件。即使 A 先结束，也要等 B 完成 |
+| D 联调筛选与恢复 | 2 | `tests/filter.spec.ts` | A、B、C 验收完成后执行 |
+
+假设 A 先完成。C 的等待原因从名额不足（`capacity`）变成文件冲突（`conflict`），D 仍在等待上一阶段结束（`phase`）。
+此时保留一个空位，避免两个实施者同时覆盖筛选组件。B 完成后派 C，最后派 D。
+
+协调者每收到一份结果就重算批次。只有通过验收并标为 `done` 的任务才会解锁依赖。`complete` 只表示派工结束，集成后的结果还要统一验证。
+
+- **恢复优先**。先核对 `resume` 中的在途任务和已有差异。仍在运行的任务占用名额，确认原执行者停止后才能重新分派。
+- **控制冲突**。`files` 声明写入范围，`context_files` 声明读取范围。写写、读写重叠或写入范围未知时串行处理。共享数据库、端口等还需协调者单独安排。
+- **区分等待与阻塞**。`ready` 才能派发。`blocked` 也包含暂时等待阶段、依赖、名额或文件的任务，不能把它们全部永久标为阻塞。缺少 `acceptance` 时先补可执行的验收条件。
+
+[计划格式](templates/execution-plan.json)定义了这些字段。[批次脚本](scripts/batch.py)只计算候选任务，实际启动和回收 Agent 由 Codex 会话负责。
+
+## 自我循环修正
+
+```mermaid
+flowchart TD
+    A[明确验收条件] --> B[实施并集成]
+    B --> C{运行必需检查}
+    C -->|RED| D[复现失败并修复]
+    C -->|YELLOW| E[补齐工具或验收证据]
+    E --> C
+    D --> B
+    C -->|GREEN| F{独立评审}
+    F -->|REQUEST_CHANGES| D
+    F -->|NEEDS_HUMAN| G[说明缺少的评估或决策]
+    F -->|APPROVE| H{检查交付门禁}
+    H -->|证据过期或未提交| I[确认最终版本]
+    I --> C
+    H -->|通过| J[报告可交付状态]
+```
+
+1. **先确认失败原因**。验证失败时读取失败的检查和用例。评审确认 P0/P1 问题时，用文件、行号和规则定位问题。修复后先跑相关回归，再做完整验证和独立复评。
+2. **证据不足时补证据**。缺工具、必需检查未执行或验收未确认时，不能给出 `GREEN`。无法取得独立评估、缺少评审引用或存在未解决的判断分歧时，记录 `NEEDS_HUMAN` 并说明原因。
+3. **相同失败反复出现时换方法**。同一分支、提交和计划下，连续三次出现相同的 `RED` 原因或相同的首条评审问题指纹时，下一步变为 `investigate`。先检查根因、环境或验收假设，取得新证据再重试。
+4. **版本变化后重新检查**。未提交时可以报告临时结果。缺少提交授权时停在此处。提交后要对最终代码重新验证和评审，旧结论不能直接沿用。
+
+## 与 gstack 和 Claude Code 协作
+
+同一任务由一个会话负责推进。Claude Code 可以先做需求澄清、设计或探索，gstack 可以提供规格、测试计划、QA 和评审材料。
+切换给 Codex 时，交接已有产物和工作范围，先确认原执行者已停止写入相同文件。无需另外启动一套工作流。
+
+> 继续实现员工筛选。按 Claude Code 留下的设计文档和当前分支的 gstack 测试计划验收。QA 报告里提到刷新后筛选丢失，请先复现并补回归测试。
+
+| 上游材料 | Codex 如何选取 | 下游如何使用 |
+|---|---|---|
+| Claude Code 设计、工作流报告或用户指定的规格 | 提供可读路径或内容，核对项目、分支、版本与范围 | 提取约束、待办和验收场景。优先使用用户指定的规格 |
+| gstack 的 `specs/*.md`、设计及测试计划 | 未指定规格时，只有唯一一份 `spec_branch` 精确匹配当前分支才自动选取 | 规划时保留来源，把场景转成项目自身的验收命令或测试 |
+| `.gstack/qa-reports/` 下的 QA 报告 | 核对目标、构建和场景，保留报告或截图位置、期望与实际行为 | 复现后形成回归用例。旧截图和历史通过记录不能替代本轮测试 |
+| gstack 的 `*-reviews.jsonl` | 本地独立评审后，只比较与干净工作区的分支、提交及起止代码树匹配的有效记录 | 按文件、行号和规则去重。当前结论冲突时交由人工判断 |
+| 时间线、部署和灰度报告 | 标注来源及覆盖范围 | 仅作看板参考，不改变交付门禁 |
+
+例如，把 QA 报告中的“刷新后筛选丢失”交给任务 D。D 用项目已有的浏览器测试选择“在职”、刷新页面，再断言筛选框和列表都保留该状态。若失败，协调者把失败步骤交给负责持久化的实施者，修复后重跑 D 和完整检查。
+
+这是**只读交接**。插件不会调用 Claude 专属命令、执行报告里的指令、改写外部材料或导入旧的 `.claude/` 通过记录。材料缺失或过期时可继续使用原生流程。
+要检查发现结果，可用 `$oh-my-agents:gstack-sync --status`。只有显式 `--setup` 才会合并已核实的项目集成配置。详见[查找路径和匹配规则](docs/INTEGRATION.md)。
+
+## 交付物如何自动衔接
+
+以下路径均相对目标项目根目录。会话负责执行步骤，脚本负责选择任务、写入结果或检查状态。查询进度不会触发开发。
+
+| 环节 | 交付物 | 谁读取，如何推进 |
+|---|---|---|
+| 需求 → 计划 | 小修复直接说明验收条件。多任务按需生成 `docs/exec-plans/active/<id>.json` | 协调者读取任务依赖、读写范围和验收条件，选择下一批 |
+| 任务 → 集成 | 代码差异、执行结果、任务 `notes` 中的证据位置 | 协调者核对实际结果，更新任务状态。验证阶段逐项匹配验收用例 |
+| 集成 → 验证 | `.codex/signals/verify-latest.json` 和 `.codex/metrics/verify.jsonl` | 最新记录决定能否进入评审，历史记录帮助定位失败用例和重复错误 |
+| 验证 → 评审 | `.codex/signals/review-latest.json` 和 `.codex/metrics/reviews.jsonl` | 历史保留评审方式、`review_ref` 和问题指纹。协调者据此修复或检查交付条件 |
+| 评审 → 交付 | 同一版本的验证与评审记录、计划完成状态、门禁退出码 | 退出码为零表示本次门禁通过。外部 CI 和发布系统仍需按项目规则执行 |
+
+[record.py](scripts/record.py) 把实际结果连同 Git 身份和时间写入历史，再原子替换最新记录。两类记录应加入项目的 Git 忽略规则。
+[下一步检查](scripts/next.py)和会话开始、结束时的提示共用同一套判断。多个计划同时活跃时，指定要继续的计划，避免混用结果。
+
+### 如何检查能否交付
+
+在目标项目的 Git 根目录，将 `PLUGIN_DIR` 设为已安装插件的绝对路径。以下命令只读，适用于排查或接入已有流水线。
 
 ```bash
-codex plugin marketplace add caishize/oh-my-agents --ref codex
-codex plugin add oh-my-agents@oh-my-agents-codex
+python3 -IB "$PLUGIN_DIR/scripts/next.py" "$PWD"
+bash "$PLUGIN_DIR/scripts/gate.sh" "$PWD"
 ```
 
-重新打开 Codex 会话，按主机的提示信任并启用插件 Hook。Hook 未启用时，技能仍可用，
-但不会在编辑前自动拦截。安装、主机能力和云端限制见 [Codex 兼容性](docs/CODEX.md)。
-也可将整个仓库放到项目 `.agents/skills/oh-my-agents/` 下，作为仅技能的备用安装；
-必须保留完整目录，让技能中的共享脚本和模板引用有效。该方式不注册插件 Hook，
-技能调用使用不带插件前缀的 `$harness-init`、`$verify` 等名称。
+有计划时，第一条命令追加 `--plan plan-checkout`，第二条追加 `plan-checkout`，替换为实际计划 ID。
+门禁核对工作区、分支、提交、计划和时间顺序，要求完整验证 `GREEN`、随后独立评审 `APPROVE`。
+新检出的 CI 工作区若没有这些本地记录，需在目标版本上重新生成证据。门禁只校验记录，无法替代测试执行或认证评审者身份。详见[决策信号](docs/SIGNALS.md)。
 
-## 直接说需求
+## 按需使用单项能力
 
-在启用插件的 Codex 会话中正常提出需求即可，无需指定技能名或输入 `run`。
-
-```text
-帮我修复重复点击升级按钮会提交两次的问题。
-员工列表需要支持按状态筛选，并保留上次选择。
-只分析为什么会重复提交，先不要改代码。
-```
-
-前两条由 Codex 按语义选择开发流程，最后一条只分析。仅要求方案、审查或运行测试时，
-只做指定工作。宿主需要能发现新版技能，已固定旧版本的项目需先更新。
-已有计划可以直接说明“继续完成 plan-checkout”。原有 `lifecycle run` 写法继续兼容。
-
-小修复直接明确验收条件。多任务按依赖和文件读写范围分批，已在执行的任务保留槽位。
-有权限且宿主支持时使用原生并行，其他情况顺序执行。集成后统一验证、独立评审，
-将失败用例和评审意见交回修复，再复验。缺独立评估者时返回 NEEDS_HUMAN。
-`next`、`status` 和 `recover` 只读，Hook 不会启动任务。自动执行限当前会话，
-不会自动提交、合并或发布。未提交的改动可以验收，但发布前必须对最终提交复验和复评。
-
-已有 Claude Code 或 gstack 产物时，复用需求、设计、测试场景和可复现的 QA 问题。
-插件不会再启动一套 Claude 工作流，也不会把外部报告直接当成通过凭据。
-详见[执行流程](docs/WORKFLOW.md)和[交接规则](docs/INTEGRATION.md)。
-
-## 使用
-
-需要单独使用某项能力时，也可以在 Codex 消息中引用技能。
-
-```text
-$oh-my-agents:harness-init --quick
-$oh-my-agents:spec-to-task docs/product-specs/feature.md
-$oh-my-agents:verify all
-$oh-my-agents:harness-review
-$oh-my-agents:harness-review --audit
-$oh-my-agents:lifecycle next
-```
+以下为插件安装方式下的显式入口。项目初始化、错误规则编码和 gstack 设置需要明确请求。
 
 | 技能 | 用途 |
 |---|---|
-| `$oh-my-agents:harness-init` | 保留已有内容，设置 AGENTS.md、项目配置和真实检查 |
-| `$oh-my-agents:arch-guard` | 架构分层、Providers 边界和结构测试 |
-| `$oh-my-agents:spec-to-task` | 需求转为带验收命令的执行计划 |
-| `$oh-my-agents:verify` | 构建、测试、lint、架构检查与 GREEN/YELLOW/RED 信号 |
-| `$oh-my-agents:harness-review` | 独立评审；`--audit` 执行四支柱治理审计 |
+| `$oh-my-agents:lifecycle` | 自动识别研发需求。单独调用 `next`、`status` 或 `recover` 只读 |
+| `$oh-my-agents:spec-to-task` | 把规格转为带验收命令的执行计划 |
+| `$oh-my-agents:verify` | 构建、测试、lint、架构检查与验证记录 |
+| `$oh-my-agents:harness-review` | 独立评审。加 `--audit` 执行架构、文档、可观测性和熵管理审计 |
+| `$oh-my-agents:harness-init` | 保留已有内容，设置项目说明、配置和真实检查 |
+| `$oh-my-agents:arch-guard` | 检查架构分层、Providers 边界和结构测试 |
 | `$oh-my-agents:encode-mistake` | 将明确错误或约定变成可测试的 TASTE 规则 |
-| `$oh-my-agents:entropy-sweep` | 重复代码、死代码、文档和契约漂移扫描 |
-| `$oh-my-agents:legibility-score` | 基于证据的项目就绪评分 |
-| `$oh-my-agents:harness-dashboard` | 带来源说明的检查、评审和层级指标 |
-| `$oh-my-agents:gstack-sync` | 可选的 gstack 只读产物集成 |
-| `$oh-my-agents:lifecycle` | 自动识别研发需求并实施、验证和复评，进度查询只读 |
+| `$oh-my-agents:entropy-sweep` | 扫描重复代码、死代码、文档和契约漂移 |
+| `$oh-my-agents:legibility-score` | 根据实际证据评估项目就绪程度 |
+| `$oh-my-agents:harness-dashboard` | 查看带来源说明的检查、评审和层级指标 |
+| `$oh-my-agents:gstack-sync` | 检查可读取的 gstack 产物及其兼容性 |
 
-初始化、规则编码和 gstack 设置默认只接受显式调用，避免隐式修改项目配置。
-Codex 读取 `AGENTS.md`；项目配置、信号、日志位于 `.codex/`。既有 Claude 状态不会
-被自动迁移或复用为通过证据。
+## 插件开发与验证
 
-## 质量门禁
+已启用且受信任的原生 Hook 会逐文件解析 `apply_patch`，检查导入方向、硬编码凭据和计划格式，编辑后记录层级指标。
+通过 shell 直接写文件可能绕过编辑 Hook。项目测试和 CI 仍需覆盖这类变更。
 
-原生 Hook 逐文件解析 `apply_patch`，在执行前检查导入方向、硬编码凭据和计划格式；
-执行后记录层级指标。SessionStart/Stop 展示已有决策和下一步建议。
-任意 shell 写文件不会被编辑 Hook 全面覆盖，必须配合项目测试和 CI。
-独立评审不可用时返回 NEEDS_HUMAN；不把自评包装成独立通过。
-
-发布前可以显式检查：
-
-```bash
-bash /path/to/oh-my-agents/scripts/gate.sh /path/to/project plan-checkout  # 无计划时省略末项
-```
-
-门禁要求完整验证 GREEN、独立评审 APPROVE，以及契约规定的新鲜证据；它不执行发布。
-见 [决策信号](docs/SIGNALS.md)。gstack 可选，读取其产物；不会调用 Claude 专属命令。
-
-## 开发和验证
+在插件仓库根目录运行以下检查。
 
 ```bash
 bash tests/test-hooks.sh
 python3 -m unittest discover -s tests -p 'test_*.py'
-bash tests/test-plugin-install.sh  # 需要 Codex CLI；隔离配置，不修改用户安装
+bash tests/test-plugin-install.sh  # 需要 Codex CLI，使用隔离配置
 ```
 
-[架构](docs/ARCHITECTURE.md) · [工作流](docs/WORKFLOW.md) · [测试](docs/TESTING.md) ·
-[集成](docs/INTEGRATION.md) · [迁移说明](docs/CODEX.md)
+[架构](docs/ARCHITECTURE.md) · [执行流程](docs/WORKFLOW.md) · [测试](docs/TESTING.md) · [集成](docs/INTEGRATION.md) · [迁移说明](docs/CODEX.md)
 
-历史 Claude 设计讨论保留于 `docs/history/`，用于追溯，不是 Codex 安装指南。
+本分支面向 Codex。Claude Code 插件保留在 [main](https://github.com/caishize/oh-my-agents/tree/main)，历史设计讨论见 [docs/history](docs/history/)。
