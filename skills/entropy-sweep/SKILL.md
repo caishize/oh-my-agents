@@ -1,6 +1,6 @@
 ---
 name: entropy-sweep
-description: "Inspect a project for duplicated logic, dead code, documentation drift and unconsumed artifacts. Use for periodic code health checks; report evidence before proposing fixes. 熵扫描、代码清理、文档漂移。"
+description: "熵扫描、代码清理。Find dead code, duplication, unused artifacts and documentation drift."
 ---
 
 # Entropy Sweep

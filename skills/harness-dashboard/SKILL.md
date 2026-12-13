@@ -1,6 +1,6 @@
 ---
 name: harness-dashboard
-description: "Summarize measured verification, review, architecture and legibility health from local ledgers. Use for project health, trends or a metrics query. 仪表盘、健康指标、趋势。"
+description: "研发健康仪表盘。Report project metrics and trends from verification, review and plan history."
 ---
 
 # Harness Dashboard

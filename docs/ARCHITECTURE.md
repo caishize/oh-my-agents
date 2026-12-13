@@ -1,6 +1,7 @@
 # Architecture
 
-The plugin owns repository constraints and evidence, not delivery orchestration.
+The plugin owns repository constraints, evidence and a session-scoped execution procedure.
+Codex supplies workers and permissions. External delivery remains under the caller’s control.
 The four pillars are architecture, documentation, observability and entropy management.
 
 ## Components
@@ -12,7 +13,10 @@ The four pillars are architecture, documentation, observability and entropy mana
 | skills/ | 11 procedures with Codex metadata |
 | hooks/codex-adapter.py | Native apply_patch normalization, no source writes |
 | hooks/*.sh | Layer, secret, plan, metrics and drift checks |
-| hooks/lib/common.sh | Root resolution, detection, signal freshness, locked history |
+| hooks/lib/common.sh | Root resolution, passive discovery, shell helpers and history |
+| hooks/lib/gate.py | One evidence snapshot and shared decision predicates |
+| scripts/batch.py | Read-only plan validation and conflict-aware task selection |
+| scripts/next.py | Read-only next action for lifecycle and advisories |
 | scripts/gate.sh | Explicit release gate for any compatible host |
 | templates/ | Target project config and real-check scaffolding |
 | docs/ | Contracts and implementation references |
@@ -51,5 +55,4 @@ inputs. See [compatibility](CODEX.md) and [signal contract](SIGNALS.md).
 
 Keep skill entry points focused (≤400 lines), shared contracts in docs, and deterministic
 behavior covered by tests. Add artifacts only with a reader. Preserve user config and
-external ledgers. New orchestration, untested automatic rules and unsupported runtime APIs
-require a separate design decision.
+external ledgers. See [the execution decision](DECISIONS.md) before adding runtime dependencies.

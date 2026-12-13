@@ -1,6 +1,6 @@
 ---
 name: arch-guard
-description: "Configure and verify architecture layers, sibling exceptions and Providers boundaries in an existing project. Use for dependency-direction enforcement and structural tests. 架构检查、分层约束。"
+description: "架构分层检查。Configure and test dependency direction and Providers boundaries."
 ---
 
 # Architecture Guard

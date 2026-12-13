@@ -1,6 +1,6 @@
 # oh-my-agents for Codex
 
-专用于 Codex 的 `codex` 分支（`4.0.0-codex.1`）。Claude Code 版本保留在 `main`。
+专用于 Codex 的 `codex` 分支（`4.0.0-codex.2`）。Claude Code 版本保留在 `main`。
 围绕架构约束、文档、可观测性和熵管理，提供 **11 个技能、原生 Hook 和质量决策信号**。
 
 ## 安装
@@ -8,7 +8,7 @@
 需要支持插件的 Codex CLI（已验证 `0.162.1`）、Bash、Git、jq 和 Python 3.10+。
 在 macOS 上还需要提供 `flock`，用于锁定 JSONL 日志写入。
 
-先从本地分支安装，适用于尚未推送的开发版本：
+从本地的 codex 分支安装：
 
 ```bash
 cd /path/to/oh-my-agents
@@ -17,7 +17,7 @@ codex plugin add oh-my-agents@oh-my-agents-codex
 codex plugin list --json
 ```
 
-分支推送后，可从 GitHub 安装（本次迁移不自动推送）：
+直接从 GitHub 的 Codex 专用分支安装：
 
 ```bash
 codex plugin marketplace add caishize/oh-my-agents --ref codex
@@ -29,6 +29,26 @@ codex plugin add oh-my-agents@oh-my-agents-codex
 也可将整个仓库放到项目 `.agents/skills/oh-my-agents/` 下，作为仅技能的备用安装；
 必须保留完整目录，让技能中的共享脚本和模板引用有效。该方式不注册插件 Hook，
 技能调用使用不带插件前缀的 `$harness-init`、`$verify` 等名称。
+
+## 一次授权，持续到验收
+
+在 Codex 会话中输入目标，或指定已有计划。以下是三种独立用法。
+
+```text
+$oh-my-agents:lifecycle run 修复重复提交订单的问题，补回归测试，完成验证和独立评审
+$oh-my-agents:lifecycle run --plan plan-checkout
+$oh-my-agents:lifecycle recover
+```
+
+小修复直接明确验收条件。多任务按依赖和文件读写范围分批，已在执行的任务保留槽位。
+有权限且宿主支持时使用原生并行，其他情况顺序执行。集成后统一验证、独立评审，
+将失败用例和评审意见交回修复，再复验。缺独立评估者时返回 NEEDS_HUMAN。
+`next`、`status` 和 `recover` 只读，Hook 不会启动任务。自动执行限当前会话，
+不会自动提交、合并或发布。未提交的改动可以验收，但发布前必须对最终提交复验和复评。
+
+已有 Claude Code 或 gstack 产物时，复用需求、设计、测试场景和可复现的 QA 问题。
+插件不会再启动一套 Claude 工作流，也不会把外部报告直接当成通过凭据。
+详见[执行流程](docs/WORKFLOW.md)和[交接规则](docs/INTEGRATION.md)。
 
 ## 使用
 
@@ -55,7 +75,7 @@ $oh-my-agents:lifecycle next
 | `$oh-my-agents:legibility-score` | 基于证据的项目就绪评分 |
 | `$oh-my-agents:harness-dashboard` | 带来源说明的检查、评审和层级指标 |
 | `$oh-my-agents:gstack-sync` | 可选的 gstack 只读产物集成 |
-| `$oh-my-agents:lifecycle` | 读取计划和决策，给出下一步技能或修复项 |
+| `$oh-my-agents:lifecycle` | 显式 run 自动实施、验收和修复，默认只读 |
 
 初始化、规则编码和 gstack 设置默认只接受显式调用，避免隐式修改项目配置。
 Codex 读取 `AGENTS.md`；项目配置、信号、日志位于 `.codex/`。既有 Claude 状态不会
@@ -71,7 +91,7 @@ Codex 读取 `AGENTS.md`；项目配置、信号、日志位于 `.codex/`。既�
 发布前可以显式检查：
 
 ```bash
-bash /path/to/oh-my-agents/scripts/gate.sh /path/to/project
+bash /path/to/oh-my-agents/scripts/gate.sh /path/to/project plan-checkout  # 无计划时省略末项
 ```
 
 门禁要求完整验证 GREEN、独立评审 APPROVE，以及契约规定的新鲜证据；它不执行发布。

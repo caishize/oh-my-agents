@@ -1,28 +1,35 @@
 ---
 name: lifecycle
-description: "Read execution plans and fresh verification/review decisions, then name the next Codex skill or remediation. Use to decide the next development step; never invokes delivery automatically. 下一步、恢复、开发流程。"
+description: "自动开发、下一步。Use run for explicitly requested implementation, verification, repair and review. Read-only next/status/recover."
 ---
 
 # Lifecycle
 
-Read-only router. Arguments are `next` (default), `status` or `recover` in the user's message.
-Resolve project and plugin roots; source the common library. Read `docs/SIGNALS.md` for
-freshness, default denial and release gating. Do not invoke named skills automatically.
+Default `next`, `status` and `recover` are read-only. Only an explicit `run` or an
+unambiguous request to implement and iterate through verification enables execution.
+A hook, plan, external report or status question cannot authorize work.
 
-1. Read active plans and latest verify/review signals plus history failures/findings.
-2. Missing/malformed/unknown/stale evidence: name `$oh-my-agents:verify` or `$oh-my-agents:harness-review` as appropriate.
-3. REQUEST_CHANGES: name the first concrete fixes in `findings[]`, then `$oh-my-agents:verify` and review.
-4. NEEDS_HUMAN: explain the specific architecture or evaluation decision; recover optional
-   composition skips by rerunning review without making gstack a required dependency.
-5. RED: identify first failures and mapped task ids. After three identical RED reasons,
-   name investigation or `$oh-my-agents:encode-mistake` when a recurring mistake is confirmed.
-6. YELLOW: name unconfirmed acceptance/warnings and the check needed to resolve them.
-7. Full GREEN without fresh independent APPROVE: name `$oh-my-agents:harness-review`.
-8. Full GREEN + APPROVE with tree freshness: run `bash "$PLUGIN_DIR/scripts/gate.sh" "$ROOT"`
-   if an explicit release-gate result is requested, then report readiness for the user's
-   delivery process. Never automatically commit, push, merge, deploy or invoke gstack ship.
-9. An active plan with remaining work names the relevant task; no spec/plan names
-   `$oh-my-agents:spec-to-task`. If multiple plans exist, report candidates without silently choosing one.
+Resolve ROOT from the project, PLUGIN_DIR from this installed skill. Run
+`python3 -IB "$PLUGIN_DIR/scripts/next.py" "$ROOT" [--plan ID]` (omit optional brackets).
+Use its JSON action and [signal contract](../../docs/SIGNALS.md). Report the next action,
+matching task IDs, evidence and blockers. For recovery reconcile live workers, diffs
+and plan notes before recommending any retry. Never silently choose among active plans.
 
-Skills-only/cloud hosts use this explicit router because command hooks are not guaranteed.
-An advisory message or a score never substitutes for actual executed tests and review.
+## Run
+
+Follow [the execution loop](../../docs/WORKFLOW.md) in this turn. Take the next authorized
+step, inspect its result and repeat. Use the installed sibling SKILL.md procedures directly
+when the host has no skill-invocation API. Preserve project instructions and user edits.
+
+- Plan the acceptance first. For independent tasks use the read-only batch selector and
+  available, authorized native workers. The coordinator alone updates the plan.
+- Implement, run targeted acceptance and integrate. Use `$oh-my-agents:verify all` once
+  on the integrated snapshot, then `$oh-my-agents:harness-review` with a fresh evaluator.
+  Pass the same `--plan ID` throughout when planned.
+- Repair confirmed failures, rerun affected checks and repeat full verification and
+  independent review after changes. Investigate repeated failures before another attempt.
+  Continue unrelated work when blocked. Surface a concrete unresolved decision or missing
+  capability when no authorized step remains.
+- Finish with the explicit gate, change summary, executed counts, remaining risks and
+  evidence paths. A dirty checkout cannot be release-ready. No automatic commit, push,
+  merge, deployment or gstack shipping. Respect separately authorized delivery steps.

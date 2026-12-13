@@ -17,8 +17,7 @@ installation smoke test rather than assumed from a version string alone.
 
 Supported installation commands are `codex plugin marketplace add` and `codex plugin add`.
 A local marketplace installs the current checkout contents. Reinstall/refresh after plugin
-source changes. For remote installation, the `codex` branch must first exist on GitHub.
-This change does not publish, push, or update a user's global Codex configuration.
+source changes. For remote installation select the `codex` ref explicitly.
 
 For skills-only installation, put the entire checkout under the project's
 `.agents/skills/oh-my-agents/`. Codex recursively discovers its skills. Keep the shared docs,
@@ -62,6 +61,7 @@ filesystem/tool permissions. No localhost web preview or runtime service is need
 | Edit/Write content | Normalize native apply_patch per affected file |
 | CLAUDE_PLUGIN_ROOT | PLUGIN_ROOT in hook commands; resolved skill path elsewhere |
 | Explore/Agent tool | Fresh native evaluator when available; NEEDS_HUMAN otherwise |
+| Dynamic Workflow fan-out | Native workers and the [read-only batch selector](WORKFLOW.md) |
 | Dynamic Workflow audit | `$oh-my-agents:harness-review --audit` with explicit skeptical verification |
 | .claude signals and metrics | .codex signals and metrics; no automatic evidence migration |
 | gstack slash-command composition | Optional read-only artifact bridges |

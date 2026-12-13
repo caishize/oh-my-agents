@@ -1,6 +1,6 @@
 ---
 name: harness-init
-description: "Prepare an existing project for Codex with AGENTS.md, architecture constraints, verified commands and local quality gates. Use when the user asks to initialize a harness. 初始化、Codex项目设置。"
+description: "初始化 Codex 项目。Set up AGENTS.md, architecture rules, verified commands and quality gates."
 ---
 
 # Harness Init

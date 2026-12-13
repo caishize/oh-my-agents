@@ -58,111 +58,14 @@ git -C "$PROJECT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 0
 REPO_ROOT=$(git -C "$PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null || echo "")
 [ -z "$REPO_ROOT" ] && exit 0
 REPO_ROOT=$(_canonical_dir "$REPO_ROOT")   # same physical path as PROJECT_DIR, so they compare
-METRICS_DIR="$PROJECT_DIR/.codex/metrics"  # read-only: no directory creation at session open
 
-# --- Gate ladder (advisory; the transition mapping source is docs/SIGNALS.md) ---
-# Order: stale WARNs → recoverable composition skip → APPROVE (= pre-ship check) →
-# REQUEST_CHANGES (first fixes) → hard NEEDS_HUMAN → RED (first failures) → YELLOW →
-# GREEN-no-review → plan changed since the last verify. First match wins; each rung is one
-# line and rides a FRESH signal only. Work lists come from the typed history logs
-# (findings[] / failures[], docs/SIGNALS.md) — never invented.
-GATE_NUDGE=""
-SIG_DIR="$PROJECT_DIR/.codex/signals"
-V_SIG="$SIG_DIR/verify-latest.json"; R_SIG="$SIG_DIR/review-latest.json"
-ACTIVE_PLAN=""
-if command -v jq >/dev/null 2>&1; then
-    V_DEC=$(jq -r '.decision // ""' "$V_SIG" 2>/dev/null || echo "")
-    R_DEC=$(jq -r '.decision // ""' "$R_SIG" 2>/dev/null || echo "")
-    R_KIND=$(jq -r '.needs_human_kind // ""' "$R_SIG" 2>/dev/null || echo "")
-    V_REASON=$(signal_fresh "$REPO_ROOT" verify-latest.json || true)   # "" ⇒ fresh
-    R_REASON=$(signal_fresh "$REPO_ROOT" review-latest.json || true)
-    V_FRESH=0; [ -n "$V_DEC" ] && [ -z "$V_REASON" ] && V_FRESH=1
-    R_FRESH=0; [ -n "$R_DEC" ] && [ -z "$R_REASON" ] && R_FRESH=1
-    # "no newer review": the verify signal is the latest verdict on this tree
-    V_LATEST=0; { [ ! -f "$R_SIG" ] || [ "$V_SIG" -nt "$R_SIG" ]; } && V_LATEST=1
 
-    # First ≤3 typed items from a history log's last line — the hand-back to the next turn.
-    first_items() {   # $1 = file, $2 = jq expression yielding strings
-        [ -n "$METRICS_DIR" ] && [ -f "$METRICS_DIR/$1" ] || return 0
-        tail -1 "$METRICS_DIR/$1" 2>/dev/null | jq -r "$2" 2>/dev/null | head -3 | paste -sd ',' - || true
-    }
-    red_items() {   # first failures[].id, else the signal's reason, else a loud placeholder
-        local ids; ids=$(first_items verify.jsonl '.failures[]?.id // empty')
-        local why; why=$(jq -r '.reason // ""' "$V_SIG" 2>/dev/null || echo "")
-        printf '%s' "${ids:-${why:-failures[] missing, see verify.jsonl}}"
-    }
-
-    if [ -n "$V_DEC" ] && [ "${V_REASON#stale}" != "$V_REASON" ]; then
-        GATE_NUDGE="WARN: verify-latest.json is stale ($V_REASON) — re-run verify"
-    elif [ -n "$R_DEC" ] && [ "${R_REASON#stale}" != "$R_REASON" ]; then
-        GATE_NUDGE="WARN: review-latest.json is stale ($R_REASON) — re-run harness-review"
-    elif [ "$R_DEC" = "NEEDS_HUMAN" ] && [ "$R_KIND" = "composition-skipped" ]; then
-        GATE_NUDGE="Gate state: review NEEDS_HUMAN (composition-skipped) — next: re-run harness-review using available independent evaluation"
-    elif [ "$R_FRESH" = 1 ] && [ "$R_DEC" = "APPROVE" ]; then
-        # The APPROVE rung IS the pre-ship check (docs/SIGNALS.md): both signals at HEAD,
-        # clean tree. APPROVE alone never names the irreversible step.
-        if verification_complete "$REPO_ROOT" \
-           && signal_fresh "$REPO_ROOT" verify-latest.json GREEN --advance >/dev/null \
-           && signal_fresh "$REPO_ROOT" review-latest.json APPROVE --advance >/dev/null; then
-            GATE_NUDGE="RELEASE GATE: pass (verify GREEN + review APPROVE at HEAD, clean tree) — ready for the user’s delivery process"
-        elif worktree_dirty "$REPO_ROOT"; then
-            GATE_NUDGE="WARN: review APPROVE but the working tree has uncommitted changes since the verdict — commit, then re-run verify and harness-review before release"
-        elif [ "$V_FRESH" = 1 ] && [ "$V_DEC" = "RED" ]; then
-            GATE_NUDGE="Gate state: review APPROVE but verify is not GREEN at HEAD (RED — first failures: $(red_items)) — fix, then verify"
-        elif [ "$V_FRESH" = 1 ] && [ "$V_DEC" = "GREEN" ] && ! verification_complete "$REPO_ROOT"; then
-            GATE_NUDGE="Gate state: review APPROVE but full verification evidence is missing — run verify all"
-        else
-            GATE_NUDGE="Gate state: review APPROVE but verify is not GREEN at HEAD (${V_DEC:-absent}) — run verify"
-        fi
-    elif [ "$R_FRESH" = 1 ] && [ "$R_DEC" = "REQUEST_CHANGES" ]; then
-        FIXES=$(first_items reviews.jsonl '.findings[]?.fingerprint // empty')
-        GATE_NUDGE="Gate state: review REQUEST_CHANGES — first fixes: ${FIXES:-findings[] missing, see reviews.jsonl} — fix, then verify"
-    elif [ "$R_FRESH" = 1 ] && [ "$R_DEC" = "NEEDS_HUMAN" ]; then
-        GATE_NUDGE="Gate state: review NEEDS_HUMAN (${R_KIND:-kind absent}) — human decision required; no automated step"
-    elif [ "$V_FRESH" = 1 ] && [ "$V_DEC" = "RED" ] && [ "$V_LATEST" = 1 ]; then
-        GATE_NUDGE="Gate state: verify RED — first failures: $(red_items) — fix, then verify"
-    elif [ "$V_FRESH" = 1 ] && [ "$V_DEC" = "YELLOW" ]; then
-        GATE_NUDGE="Gate state: verify YELLOW ($(jq -r '.reason // "see verify.jsonl"' "$V_SIG" 2>/dev/null)) — confirm or fix, then verify"
-    elif [ "$V_FRESH" = 1 ] && [ "$V_DEC" = "GREEN" ] && [ "$V_LATEST" = 1 ]; then
-        GATE_NUDGE="Gate state: verify GREEN with no newer review — next: harness-review"
-    fi
-
-    # Plan rung (lowest priority): an active plan with in-progress work that no verify at
-    # HEAD covers — the execute→verify push that does not depend on the model editing JSON.
-    PLAN_FILE=$(ls "$REPO_ROOT/docs/exec-plans/active/"*.json 2>/dev/null | head -1 || true)
-    if [ -n "$PLAN_FILE" ]; then
-        ACTIVE_PLAN=$(basename "$PLAN_FILE")
-        if [ -z "$GATE_NUDGE" ]; then
-            PLAN_ROW=$(jq -r 'select(.status=="active") | [(.id // "?"), ([.tasks[]? | select(.status=="in-progress")] | length)] | @tsv' "$PLAN_FILE" 2>/dev/null || echo "")
-            PLAN_ID=${PLAN_ROW%%	*}; IN_PROG=${PLAN_ROW##*	}
-            if [ -n "$PLAN_ROW" ] && [ "${IN_PROG:-0}" -gt 0 ] 2>/dev/null \
-               && { [ ! -f "$V_SIG" ] || [ "$PLAN_FILE" -nt "$V_SIG" ]; }; then
-                GATE_NUDGE="Gate state: plan $PLAN_ID changed since the last verify ($IN_PROG in-progress) — next: verify --plan $PLAN_ID"
-            fi
-        fi
-    fi
-fi
-
-# --- SessionStart: gate ladder + active plan for the MODEL, then out (no repo walk) ---
+# Lifecycle consumes the same read-only decision when hooks are unavailable.
+GATE_NUDGE=$(python3 -IB "$SCRIPT_DIR/../scripts/next.py" "$PROJECT_DIR" --advisory 2>/dev/null \
+    || echo "Harness evidence unavailable. Check lifecycle before proceeding.")
 if [ "$EVENT" = "SessionStart" ]; then
-    MSG="$GATE_NUDGE"
-    if [ -n "$ACTIVE_PLAN" ] && ! printf '%s' "$MSG" | grep -qF "${ACTIVE_PLAN%.json}"; then
-        MSG="${MSG:+$MSG
-}Active exec-plan: docs/exec-plans/active/${ACTIVE_PLAN} — continue it or run lifecycle next"
-    fi
-    emit_advisory SessionStart "$MSG"
+    emit_advisory SessionStart "$GATE_NUDGE"
     exit 0
-fi
-
-# --- Termination sensor (Stop only; docs/SIGNALS.md no-change-cycle rule) ---
-# Three consecutive RED records with the SAME reason means another verify will not help.
-# Reads the history log only; never exits 2 — a sensor, never a controller.
-if command -v jq >/dev/null 2>&1 && [ -n "$METRICS_DIR" ] && [ -f "$METRICS_DIR/verify.jsonl" ]; then
-    LAST3=$(tail -3 "$METRICS_DIR/verify.jsonl" 2>/dev/null | jq -r 'select(.decision=="RED") | .reason // ""' 2>/dev/null || echo "")
-    if [ "$(printf '%s\n' "$LAST3" | grep -c .)" -eq 3 ] && [ "$(printf '%s\n' "$LAST3" | sort -u | wc -l | tr -d ' ')" -eq 1 ]; then
-        SAME_REASON=$(printf '%s\n' "$LAST3" | head -1)
-        GATE_NUDGE="Gate state: 3 consecutive RED with identical reason (${SAME_REASON}) — the loop is not converging; next: investigate the failing check or encode-mistake, not another verify"
-    fi
 fi
 
 # Get files modified in the last commit or staged
@@ -223,17 +126,16 @@ done <<< "$CHANGED_FILES"
 
 # Check for specific drift signals
 # 1. New files added to directories documented in ARCHITECTURE.md
+ADDED_FILES=$(git -C "$REPO_ROOT" diff --name-only --diff-filter=A HEAD 2>/dev/null || true)
 if [ -f "$REPO_ROOT/docs/ARCHITECTURE.md" ]; then
     while IFS= read -r file; do
         [ -z "$file" ] && continue
-        if git -C "$REPO_ROOT" diff --name-status HEAD 2>/dev/null | grep -q "^A.*$file"; then
-            DIR=$(dirname "$file")
-            if grep -q "$DIR" "$REPO_ROOT/docs/ARCHITECTURE.md" 2>/dev/null; then
-                WARNINGS="${WARNINGS}New file '${file}' added to documented directory '${DIR}'.\n"
-                WARNINGS="${WARNINGS}   Consider updating docs/ARCHITECTURE.md if this changes the module structure.\n\n"
-            fi
+        DIR=$(dirname -- "$file")
+        if grep -qF -- "$DIR" "$REPO_ROOT/docs/ARCHITECTURE.md" 2>/dev/null; then
+            WARNINGS="${WARNINGS}New file '${file}' added to documented directory '${DIR}'.\n"
+            WARNINGS="${WARNINGS}   Consider updating docs/ARCHITECTURE.md if this changes the module structure.\n\n"
         fi
-    done <<< "$CHANGED_FILES"
+    done <<< "$ADDED_FILES"
 fi
 
 # 2. Check if API files changed but docs weren't updated
@@ -324,7 +226,7 @@ if [ -d "$REPO_ROOT/docs/exec-plans/active" ]; then
 fi
 
 # 6. Warn if a new directory with 5+ files was created without a AGENTS.md
-NEW_DIRS=$(git -C "$REPO_ROOT" diff --name-status HEAD 2>/dev/null | grep "^A" | awk '{print $2}' | xargs -I{} dirname {} 2>/dev/null | sort -u || true)
+NEW_DIRS=$(printf '%s\n' "$ADDED_FILES" | sed -n 's|/[^/]*$||p' | sort -u)
 while IFS= read -r dir; do
     [ -z "$dir" ] && continue
     # Skip root, docs, and hidden directories

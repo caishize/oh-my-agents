@@ -54,7 +54,7 @@ get_project_dir "$FILE_PATH" || true
 
 GUIDANCE=""
 if command -v python3 >/dev/null 2>&1; then
-    GUIDANCE=$(printf '%s' "$CONTENT" | python3 -c '
+    GUIDANCE=$(printf '%s' "$CONTENT" | python3 -IB -c '
 import sys, json, os, re
 try:
     plan = json.loads(sys.stdin.read())
@@ -140,12 +140,14 @@ elif isinstance(m.get("tasks_total"), int) and m.get("tasks_total", 0) > 0:
 if all_done and str(plan.get("status", "")).lower() == "active":
     fresh_green = False
     if project_dir:
-        sig = os.path.join(project_dir, ".codex", "signals", "verify-latest.json")
         try:
-            with open(sig) as f:
-                s = json.load(f)
-            fresh_green = (s.get("decision") == "GREEN"
-                           and os.path.getmtime(sig) > os.path.getmtime(plan_path))
+            sys.path.insert(0, os.path.join(os.path.dirname(template_file), "..", "hooks", "lib"))
+            from gate import Gate, VERIFY
+            gate = Gate(project_dir)
+            with open(os.path.join(project_dir, plan_path)) as f:
+                unchanged = json.load(f) == plan
+            fresh_green = (unchanged and not gate.fresh(VERIFY, "GREEN", True)
+                           and not gate.complete() and gate.read(VERIFY).get("plan_id") == plan.get("id"))
         except Exception:
             fresh_green = False
     if not fresh_green:

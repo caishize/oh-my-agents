@@ -1,6 +1,6 @@
 ---
 name: legibility-score
-description: "Assess how well repository instructions, commands, architecture and evidence support Codex development. Use for project readiness assessment or harness health scoring. 可读性评分、项目就绪评估。"
+description: "项目就绪评分。Score repository legibility for Codex using instructions, checks and architecture evidence."
 ---
 
 # Legibility Score

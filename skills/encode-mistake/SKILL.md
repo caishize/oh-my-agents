@@ -1,6 +1,6 @@
 ---
 name: encode-mistake
-description: "Turn a confirmed recurring mistake or an explicit engineering convention into a tested TASTE rule. Use when asked to encode a mistake, enforce a standard or import a selected gstack learning. 错误编码、规则沉淀。"
+description: "规则沉淀。Turn a confirmed mistake, convention or selected gstack lesson into a tested TASTE rule."
 ---
 
 # Encode Mistake

@@ -452,14 +452,15 @@ assert_output "plan-validation: completion nudge fires when all tasks done + pla
     '{"tool_input":{"file_path":"docs/exec-plans/active/p.json","content":"{\"id\":\"plan-x\",\"status\":\"active\",\"tasks\":[{\"id\":\"t-1\",\"status\":\"done\",\"acceptance\":\"run-tests\",\"context_files\":[\"a\"],\"failing_tests\":[\"t\"]}]}"}}' \
     "next: verify --plan plan-x" "yes"
 
-# Suppression: a FRESH GREEN verify signal newer than the plan file suppresses the nudge
+# Only an unchanged plan with fresh full evidence may suppress the nudge.
 NUDGE_TMP=$(mktemp -d)
 git init -q "$NUDGE_TMP"
 mkdir -p "$NUDGE_TMP/docs/exec-plans/active" "$NUDGE_TMP/.codex/signals"
 printf '%s' '{"id":"plan-x","status":"active","tasks":[{"id":"t-1","status":"done","acceptance":"run-tests","context_files":["a"],"failing_tests":["t"]}]}' \
     > "$NUDGE_TMP/docs/exec-plans/active/p.json"
-sleep 0.01 2>/dev/null || sleep 1
-printf '%s' '{"schema_version":1,"decision":"GREEN","scope":"all","checks":{"build":"PASS","test":"PASS","lint":"PASS","arch":"PASS"}}' > "$NUDGE_TMP/.codex/signals/verify-latest.json"
+git -C "$NUDGE_TMP" add docs
+GIT_Q -C "$NUDGE_TMP" commit -qm plan
+printf '{"schema_version":1,"decision":"GREEN","plan_id":"plan-x","branch":"%s","commit":"%s","scope":"all","checks":{"build":"PASS","test":"PASS","lint":"PASS","arch":"PASS"}}' "$(git -C "$NUDGE_TMP" rev-parse --abbrev-ref HEAD)" "$(git -C "$NUDGE_TMP" rev-parse HEAD)" > "$NUDGE_TMP/.codex/signals/verify-latest.json"
 assert_output "plan-validation: completion nudge suppressed by fresh GREEN" \
     "plan-validation-check.sh" \
     "{\"cwd\":\"$NUDGE_TMP\",\"tool_input\":{\"file_path\":\"$NUDGE_TMP/docs/exec-plans/active/p.json\",\"content\":\"{\\\"id\\\":\\\"plan-x\\\",\\\"status\\\":\\\"active\\\",\\\"tasks\\\":[{\\\"id\\\":\\\"t-1\\\",\\\"status\\\":\\\"done\\\",\\\"acceptance\\\":\\\"run-tests\\\",\\\"context_files\\\":[\\\"a\\\"],\\\"failing_tests\\\":[\\\"t\\\"]}]}\"}}" \
@@ -741,8 +742,8 @@ if command -v jq >/dev/null 2>&1; then
     (cd "$DD_TMP" && git init -q . && GIT_Q commit -q --allow-empty -m init)
     mkdir -p "$DD_TMP/.codex/signals" "$DD_TMP/.codex/metrics" "$DD_TMP/docs/exec-plans/active"
     DD_SHA=$(git -C "$DD_TMP" rev-parse HEAD)
-    printf '{"schema_version":1,"decision":"GREEN","scope":"all","checks":{"build":"PASS","test":"PASS","lint":"PASS","arch":"PASS"},"commit":"%s"}' "$DD_SHA" > "$DD_TMP/.codex/signals/verify-latest.json"
-    printf '{"id":"plan-s","status":"active","tasks":[]}' > "$DD_TMP/docs/exec-plans/active/plan-s.json"
+    printf '{"schema_version":1,"decision":"GREEN","plan_id":"plan-s","branch":"%s","ts":"2026-01-01T00:00:00Z","scope":"all","checks":{"build":"PASS","test":"PASS","lint":"PASS","arch":"PASS"},"commit":"%s"}' "$(git -C "$DD_TMP" rev-parse --abbrev-ref HEAD)" "$DD_SHA" > "$DD_TMP/.codex/signals/verify-latest.json"
+    printf '{"id":"plan-s","status":"active","feature":"test","created":"2026-01-01T00:00:00Z","tasks":[{"id":"task-s","title":"S","status":"done","acceptance":"pytest"}]}' > "$DD_TMP/docs/exec-plans/active/plan-s.json"
 
     SS_OUT=$(printf '%s' "{\"hook_event_name\":\"SessionStart\",\"cwd\":\"$DD_TMP\"}" | bash "$HOOKS_DIR/doc-drift-check.sh" 2>/dev/null || true)
     assert_true "doc-drift SessionStart: JSON envelope with gate state + active plan in additionalContext" \
@@ -753,7 +754,9 @@ if command -v jq >/dev/null 2>&1; then
     assert_true "doc-drift SessionStart: zero bytes when no signal and no plan" test -z "$SS_CLEAN"
 
     # termination sensor: 3 consecutive RED with identical reason ⇒ escalation, not another verify
-    printf '%s\n' '{"decision":"RED","reason":"3 tests failed"}' '{"decision":"RED","reason":"3 tests failed"}' '{"decision":"RED","reason":"3 tests failed"}' > "$DD_TMP/.codex/metrics/verify.jsonl"
+    RED=$(printf '{"schema_version":1,"commit":"%s","decision":"RED","reason":"3 tests failed"}' "$DD_SHA")
+    printf '%s\n' "$RED" > "$DD_TMP/.codex/signals/verify-latest.json"
+    printf '%s\n' "$RED" "$RED" "$RED" > "$DD_TMP/.codex/metrics/verify.jsonl"
     assert_output "doc-drift Stop: 3 RED same reason trips the termination sensor" \
         "doc-drift-check.sh" "{\"hook_event_name\":\"Stop\",\"cwd\":\"$DD_TMP\"}" \
         "not converging" "yes"
@@ -856,9 +859,10 @@ rm -f "$SF_TMP/src.py"
 printf '{"schema_version":1,"decision":"GREEN","scope":"all","checks":{"build":"PASS","test":"PASS","lint":"PASS","arch":"PASS"},"commit":"old-sha"}' > "$SF_TMP/.codex/signals/verify-latest.json"
 assert_true "signal_fresh: commit != HEAD and no wtree ⇒ 'stale:commit' (the permanent gstack-absent path)" \
     bash -c "[ \"\$(sf '$SF_TMP' verify-latest.json)\" = stale:commit ]"
+printf '/gs/\n' >> "$SF_TMP/.git/info/exclude"
 # wtree: a fake gstack-wtree under GSTACK_PATH (signal_fresh calls $GSTACK_PATH/bin/gstack-wtree, never PATH)
 printf '#!/bin/sh\necho H1\n' > "$SF_TMP/gs/bin/gstack-wtree"; chmod +x "$SF_TMP/gs/bin/gstack-wtree"
-printf '{"schema_version":1,"decision":"GREEN","scope":"all","checks":{"build":"PASS","test":"PASS","lint":"PASS","arch":"PASS"},"commit":"old-sha","wtree":"H1"}' > "$SF_TMP/.codex/signals/verify-latest.json"
+printf '{"schema_version":1,"decision":"GREEN","scope":"all","checks":{"build":"PASS","test":"PASS","lint":"PASS","arch":"PASS"},"commit":"%s","wtree":"H1"}' "$(git -C "$SF_TMP" rev-parse HEAD^)" > "$SF_TMP/.codex/signals/verify-latest.json"
 assert_true "signal_fresh: commit != HEAD but wtree matches the live fingerprint ⇒ fresh" \
     bash -c "[ -z \"\$(sf '$SF_TMP' verify-latest.json GREEN --advance)\" ]"
 printf '#!/bin/sh\necho H2\n' > "$SF_TMP/gs/bin/gstack-wtree"
@@ -883,7 +887,7 @@ if command -v jq >/dev/null 2>&1; then
 
     # RED verify + NEWER fresh APPROVE review: the pre-WI-05 bug named /ship; now it names verify with the first failure
     printf '{"schema_version":1,"decision":"RED","commit":"%s","reason":"3 tests failed"}' "$GL_SHA" > "$GL/.codex/signals/verify-latest.json"
-    printf '%s\n' '{"decision":"RED","reason":"3 tests failed","failures":[{"check":"test","id":"test_auth_login","task_id":"task-2","message":"3 tests failed"}]}' > "$GL/.codex/metrics/verify.jsonl"
+    printf '{"commit":"%s","decision":"RED","reason":"3 tests failed","failures":[{"check":"test","id":"test_auth_login","task_id":"task-2","message":"3 tests failed"}]}\n' "$GL_SHA" > "$GL/.codex/metrics/verify.jsonl"
     sleep 0.01 2>/dev/null || sleep 1
     printf '{"schema_version":1,"decision":"APPROVE","commit":"%s"}' "$GL_SHA" > "$GL/.codex/signals/review-latest.json"
     OUT=$(gl_stop)
@@ -908,7 +912,7 @@ if command -v jq >/dev/null 2>&1; then
     printf '{"schema_version":1,"decision":"GREEN","scope":"all","checks":{"build":"PASS","test":"PASS","lint":"PASS","arch":"PASS"},"commit":"%s"}' "$GL_SHA" > "$GL/.codex/signals/verify-latest.json"
     sleep 0.01 2>/dev/null || sleep 1
     printf '{"schema_version":1,"decision":"REQUEST_CHANGES","commit":"%s"}' "$GL_SHA" > "$GL/.codex/signals/review-latest.json"
-    printf '%s\n' '{"decision":"REQUEST_CHANGES","findings":[{"fingerprint":"src/a.ts:42:slop","severity":"P0","tag":"[HARNESS]","fix":"dedupe"}]}' > "$GL/.codex/metrics/reviews.jsonl"
+    printf '{"commit":"%s","decision":"REQUEST_CHANGES","findings":[{"fingerprint":"src/a.ts:42:slop","severity":"P0","tag":"[HARNESS]","fix":"dedupe"}]}\n' "$GL_SHA" > "$GL/.codex/metrics/reviews.jsonl"
     OUT=$(gl_ss)
     assert_true "ladder: REQUEST_CHANGES ⇒ SessionStart names findings[0].fingerprint" \
         bash -c "printf '%s' \"\$1\" | python3 -c 'import json,sys; c=json.load(sys.stdin)[\"hookSpecificOutput\"][\"additionalContext\"]; assert c.startswith(\"Gate state: review REQUEST_CHANGES\") and \"src/a.ts:42:slop\" in c'" _ "$OUT"
@@ -930,14 +934,14 @@ if command -v jq >/dev/null 2>&1; then
 
     # plan rung: active plan with in-progress work and no verify at HEAD ⇒ verify --plan <id>
     rm -f "$GL/.codex/signals/"* "$GL/.codex/metrics/"*
-    printf '{"id":"plan-x","status":"active","tasks":[{"id":"t-1","status":"in-progress"}]}' > "$GL/docs/exec-plans/active/plan-x.json"
+    printf '{"id":"plan-x","status":"active","feature":"test","created":"2026-01-01T00:00:00Z","tasks":[{"id":"task-1","title":"test","status":"in-progress","acceptance":"pytest"}]}' > "$GL/docs/exec-plans/active/plan-x.json"
     OUT=$(gl_ss)
     assert_true "ladder: active plan with in-progress tasks and no verify ⇒ 'next: verify --plan plan-x' (execute→verify push)" \
         bash -c "printf '%s' \"\$1\" | python3 -c 'import json,sys; c=json.load(sys.stdin)[\"hookSpecificOutput\"][\"additionalContext\"]; assert \"next: verify --plan plan-x\" in c and \"continue it or run lifecycle next\" not in c'" _ "$OUT"
     sleep 0.01 2>/dev/null || sleep 1
     printf '{"schema_version":1,"decision":"GREEN","scope":"all","checks":{"build":"PASS","test":"PASS","lint":"PASS","arch":"PASS"},"commit":"%s"}' "$GL_SHA" > "$GL/.codex/signals/verify-latest.json"
-    assert_output "ladder: a verify newer than the plan silences the plan rung" \
-        "doc-drift-check.sh" "{\"hook_event_name\":\"SessionStart\",\"cwd\":\"$GL\"}" "verify --plan" "no"
+    assert_output "ladder: unscoped verify cannot complete an in-progress plan" \
+        "doc-drift-check.sh" "{\"hook_event_name\":\"SessionStart\",\"cwd\":\"$GL\"}" "verify --plan" "yes"
     rm -rf "$GL"
 else
     echo "SKIP: v3.11.0 ladder tests (jq not installed; hook degrades silently)"

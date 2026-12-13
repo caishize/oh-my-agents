@@ -22,7 +22,7 @@
 #   find_build_root <path> — walk up to the nearest build manifest (monorepo package dir)
 #   resolve_metrics_dir <root> <source> — SETS METRICS_DIR; creates only under env|git roots
 #   harness_root        — project root for SKILL.md snippets (no hook stdin); echoes "." last
-#   gstack_detect       — ONE gstack + gbrain detection (GSTACK_PATH, SLUG, GSTACK_PROJECTS, GBRAIN_*)
+#   gstack_detect       — read-only gstack + gbrain discovery (see docs/INTEGRATION.md)
 #   emit_advisory <event> <text> — advisory hook output on the right channel per event
 #   signal_fresh <root> <signal.json> [<decision>] [--advance] — the Gate API freshness predicate
 #   append_history_record <dir> <file.jsonl> <json> — validated, locked append (verify/reviews history)
@@ -350,126 +350,129 @@ are_sibling_layers() {
 
 # --- gstack integration utilities ---
 
-# Detect gstack installation path (glob-based — gstack reorganizes; rule glob-over-exact-path).
-# Probes common install roots; no version-era exact path is baked in here.
-# Sets: GSTACK_PATH (empty if not found)
+# Inspect generated Codex skill links and the runtime separately. Discovery does
+# not set GSTACK_PATH (explicit trust) or execute anything under an install.
 detect_gstack() {
-    GSTACK_PATH=""
-    local candidates=()
-    local root
-    local base
+    local base root file name
     base=$(harness_root)
-    for root in "$HOME/.agents/skills" "${base}/.agents/skills" "$HOME/.claude/skills" "${base}/.claude/skills"; do
-        [ -d "$root" ] || continue
-        while IFS= read -r -d '' p; do
-            candidates+=("$p")
-        done < <(find "$root" -maxdepth 2 -type d -name 'gstack*' -print0 2>/dev/null || true)
+    GSTACK_INSTALL_DIR=""
+    GSTACK_CODEX_SKILLS=""
+    for root in "$base/.agents/skills" "${CODEX_HOME:-$HOME/.codex}/skills" "$HOME/.agents/skills" \
+                "$base/.claude/skills" "$HOME/.claude/skills"; do
+        if [ -z "$GSTACK_INSTALL_DIR" ] && [ -f "$root/gstack/VERSION" ]; then
+            GSTACK_INSTALL_DIR="$root/gstack"
+        fi
+        case "$root" in */.claude/skills) continue ;; esac
+        for file in "$root"/gstack-*/SKILL.md; do
+            [ -f "$file" ] || continue
+            name=${file%/*}
+            name=${name##*/}
+            case "$name" in *[!a-zA-Z0-9_-]*) continue ;; esac
+            case " $GSTACK_CODEX_SKILLS " in *" $name "*) continue ;; esac
+            GSTACK_CODEX_SKILLS="${GSTACK_CODEX_SKILLS:+$GSTACK_CODEX_SKILLS }$name"
+        done
     done
-    if [ "${#candidates[@]}" -gt 0 ]; then
-        GSTACK_PATH="${candidates[0]}"
-        return 0
-    fi
-    return 1
+    [ -n "$GSTACK_INSTALL_DIR$GSTACK_CODEX_SKILLS" ]
 }
 
-# ONE-CALL gstack detection for skills and hooks (the single detection implementation —
-# SKILL.md files source this via ${PLUGIN_ROOT}/hooks/lib/common.sh and call it
-# instead of restating their own probe snippets).
-# Sets: GSTACK_PATH, SLUG (and PROJECT_SLUG), GSTACK_PROJECTS, GSTACK_ANALYTICS, plus the
-# gbrain_detect() set (GBRAIN_WT, GBRAIN_LEARNINGS, GBRAIN_CLI, GBRAIN_REMOTE, GSTACK_TIMELINE…).
-# Returns 0 when gstack is present, 1 when absent (graceful degrade — never an error).
+# Resolve artifacts even when the producer is absent on this host.
 gstack_detect() {
     detect_gstack || true
     resolve_project_slug
     SLUG="$PROJECT_SLUG"
     resolve_gstack_paths
     gbrain_detect || true
-    [ -n "$GSTACK_PATH" ]
+    [ -n "$GSTACK_INSTALL_DIR$GSTACK_CODEX_SKILLS" ]
 }
 
-# gstack state root — the same order gstack's own bin/gstack-paths uses (GSTACK_HOME first,
-# then ~/.gstack). An install that sets GSTACK_HOME keeps every artifact there; probing
-# ~/.gstack on such a machine is the unreachable-directory failure with a different cause.
 gstack_home() {
-    echo "${GSTACK_HOME:-$HOME/.gstack}"
+    printf '%s\n' "${GSTACK_STATE_ROOT:-${GSTACK_HOME:-${GSTACK_STATE_DIR:-$HOME/.gstack}}}"
 }
 
-# Resolve project slug for gstack artifact paths — gstack's slug is `owner-repo` from the
-# origin remote, NOT the directory basename. Precedence mirrors bin/gstack-slug:
-#   0. $GSTACK_PROJECT_SLUG (gstack's documented escape hatch)
-#   1. bin/gstack-slug — it prints TWO lines, `SLUG=…` and `BRANCH=…` (its header documents
-#      `eval "$(gstack-slug)"`); take the SLUG= line only. Never eval a foreign binary's
-#      output, never capture raw stdout (that put a newline and `BRANCH=` into every path).
-#   2. gstack's own slug cache (`<gstack_home>/slug-cache/`, one file per cwd, encoding
-#      unverified — a miss costs nothing; never the primary)
-#   3. `owner-repo` derived from the origin URL; bare basename only when there is no origin
-# Sets: PROJECT_SLUG
+# Resolve common owner/repo remotes locally. For aliases or nested groups,
+# pin GSTACK_PROJECT_SLUG rather than guessing a hash or invoking gstack-slug.
 resolve_project_slug() {
+    local root origin
+    root=$(harness_root)
     PROJECT_SLUG="${GSTACK_PROJECT_SLUG:-}"
-    if [ -z "$PROJECT_SLUG" ] && [ -n "${GSTACK_PATH:-}" ] && [ -x "$GSTACK_PATH/bin/gstack-slug" ]; then
-        PROJECT_SLUG=$("$GSTACK_PATH/bin/gstack-slug" 2>/dev/null | sed -n 's/^SLUG=//p' | head -1)
-    fi
     if [ -z "$PROJECT_SLUG" ]; then
-        local cache_dir cache_file
-        cache_dir="$(gstack_home)/slug-cache"
-        cache_file="$cache_dir/$(pwd -P 2>/dev/null | tr '/' '_')"
-        [ -f "$cache_file" ] && PROJECT_SLUG=$(head -c 200 "$cache_file" 2>/dev/null | tr -cd 'a-zA-Z0-9._-')
+        origin=$(git -C "$root" remote get-url origin 2>/dev/null || true)
+        case "$origin" in
+            "") PROJECT_SLUG=$(basename "$root") ;;
+            *) PROJECT_SLUG=$(printf '%s' "$origin" | sed -En 's#^([a-zA-Z]+://[^/]+/|[^/:]+:)([^/]+)/([^/]+)/?$#\2-\3#p')
+               PROJECT_SLUG=${PROJECT_SLUG%.git} ;;
+        esac
     fi
-    if [ -z "$PROJECT_SLUG" ]; then
-        local origin
-        origin=$(git -C "$(harness_root)" remote get-url origin 2>/dev/null || echo "")
-        if [ -n "$origin" ]; then
-            # git@host:owner/repo.git | https://host/owner/repo.git → owner-repo
-            PROJECT_SLUG=$(printf '%s' "$origin" | sed -E 's#\.git/?$##; s#^.*[:/]([^/]+)/([^/]+)$#\1-\2#' | tr -cd 'a-zA-Z0-9._-')
-        fi
-    fi
-    if [ -z "$PROJECT_SLUG" ]; then
-        PROJECT_SLUG=$(basename "$(git -C "$(harness_root)" rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null || echo "unknown")
-    fi
-    PROJECT_SLUG="${PROJECT_SLUG:-unknown}"
+    case "$PROJECT_SLUG" in ""|.|..|*[!a-zA-Z0-9._-]*) PROJECT_SLUG="" ;; esac
 }
 
-# Resolve gstack artifact paths, reading from integration.json if available, else defaults.
-# integration.json bridges carry a `{SLUG}` placeholder and a `~/.gstack` prefix — both are
-# substituted here (slug from resolve_project_slug, prefix from gstack_home) so one manifest
-# serves every install. A baked literal slug is a bug (tests/test-skills.sh greps for it).
-# Requires: PROJECT_SLUG to be set
-# Sets: GSTACK_PROJECTS, GSTACK_ANALYTICS
 resolve_gstack_paths() {
-    local integration_json ghome
-    integration_json="$(harness_root)/.codex/integration.json"
-    ghome="$(gstack_home)"
+    local root integration_json ghome design qa
+    root=$(harness_root)
+    integration_json="$root/.codex/integration.json"
+    ghome=$(gstack_home)
     GSTACK_PROJECTS=""
-    GSTACK_ANALYTICS=""
-
-    # Try integration.json first
-    if [ -f "$integration_json" ] && command -v jq >/dev/null 2>&1; then
-        GSTACK_PROJECTS=$(jq -r '.bridges.design_docs // ""' "$integration_json" 2>/dev/null | sed "s|{SLUG}|${PROJECT_SLUG:-unknown}|g; s|^~/\.gstack|$ghome|; s|^~|$HOME|")
-        # design_docs is a FILE glob — consumers need the project DIRECTORY
-        case "$GSTACK_PROJECTS" in *\**) GSTACK_PROJECTS=$(dirname "$GSTACK_PROJECTS") ;; esac
-        GSTACK_ANALYTICS=$(jq -r '.bridges.gstack_analytics // ""' "$integration_json" 2>/dev/null | sed "s|^~/\.gstack|$ghome|; s|^~|$HOME|")
+    GSTACK_ANALYTICS="$ghome/analytics"
+    GSTACK_QA_REPORTS="$root/.gstack/qa-reports"
+    [ -n "$PROJECT_SLUG" ] || return 0
+    GSTACK_PROJECTS="$ghome/projects/$PROJECT_SLUG"
+    if [ -f "$integration_json" ]; then
+        # Expand only documented placeholders. Paths are data, never shell or sed scripts.
+        local -a paths=()
+        local path
+        while IFS= read -r path; do
+            path=${path//\{SLUG\}/$PROJECT_SLUG}
+            case "$path" in
+                '~/.gstack/'*) path="$ghome/${path#*/.gstack/}" ;;
+                '~/'*) path="$HOME/${path#*/}" ;;
+            esac
+            paths+=("$path")
+        done < <(jq -r '.bridges | [.design_docs, .gstack_analytics, .qa_reports][] |
+            if type == "string" and (contains("\n")|not) then . else "" end' "$integration_json" 2>/dev/null)
+        design=${paths[0]:-}
+        case "$design" in *\**) design=${design%/*} ;; esac
+        GSTACK_PROJECTS=${design:-$GSTACK_PROJECTS}
+        GSTACK_ANALYTICS=${paths[1]:-$GSTACK_ANALYTICS}
+        qa=${paths[2]:-}
+        case "$qa" in *\**) qa=${qa%/*}; qa=${qa%/\*\*} ;; esac
+        case "$qa" in
+            "") ;;
+            /*) GSTACK_QA_REPORTS="$qa" ;;
+            *) GSTACK_QA_REPORTS="$root/$qa" ;;
+        esac
     fi
-
-    # Fall back to defaults
-    [ -z "$GSTACK_PROJECTS" ] && GSTACK_PROJECTS="$ghome/projects/${PROJECT_SLUG:-unknown}"
-    [ -z "$GSTACK_ANALYTICS" ] && GSTACK_ANALYTICS="$ghome/analytics"
 }
 
-# gbrain (gstack memory) detection — ONE implementation, called from gstack_detect().
-# gstack's memory worktree is `~/.gstack-brain-worktree` (env GSTACK_BRAIN_WORKTREE); the
-# `gstack-artifacts-worktree` name this plugin probed through v3.9 has ZERO hits in gstack
-# v1.79 source — the v3.6.0 sunset dropped the surviving side. Learnings live in ONE file,
-# `<projects>/<slug>/learnings.jsonl`; the hyphen-wrapped glob probed through v3.9 was ours, never
-# gstack's. Presence = CLI, OR worktree, OR brain-remote (a remote DISTINCT from the
-# artifacts remote — artifacts-only never implies "gbrain gone").
-# Sets: GBRAIN_WT (dir or ""), GBRAIN_LEARNINGS (glob), GBRAIN_CLI (path or ""),
-#       GBRAIN_REMOTE (present|""), GSTACK_ARTIFACTS_REMOTE (present|""), GSTACK_TIMELINE (file)
+# Only the last full review on this exact clean snapshot can be reconciled.
+# A skip or incomplete review supersedes an earlier clean row. No gate reads this.
+gstack_review_evidence() {
+    local root branch key log head tree branch_id
+    [ -n "${GSTACK_PROJECTS:-}" ] || return 1
+    root=$(harness_root)
+    branch=$(git -C "$root" symbolic-ref --quiet --short HEAD) || return 1
+    key=${branch//\//-}
+    log="$GSTACK_PROJECTS/${key//[^a-zA-Z0-9._-]/}-reviews.jsonl"
+    [ -f "$log" ] && ! worktree_dirty "$root" || return 1
+    head=$(git -C "$root" rev-parse --verify HEAD) || return 1
+    tree=$(git -C "$root" rev-parse "$head^{tree}") || return 1
+    branch_id=$(printf '%s' "$branch" | python3 -I -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())') || return 1
+    jq -nec --arg head "$head" --arg tree "$tree" --arg branch "$branch_id" '
+        reduce (inputs | select(.skill == "review")) as $r (null; $r)
+        | select(.commit_full == $head and .wtree == $tree and .scope != "fix-range"
+            and .completed == true and .converged == true and .review_binding.state == "verified"
+            and .review_binding.branch_id == $branch and .review_binding.start_wtree == $tree
+            and .review_binding.end_wtree == $tree and (.findings | type == "array")
+            and (.status == "clean" or .status == "issues_found"))
+        | {status, findings, commit_full, wtree}' < "$log" 2>/dev/null
+}
+
+# gbrain availability is separate from the gstack artifact remote.
 gbrain_detect() {
     GBRAIN_WT=""
     local wt="${GSTACK_BRAIN_WORKTREE:-$HOME/.gstack-brain-worktree}"
     [ -d "$wt" ] && GBRAIN_WT="$wt"
-    GBRAIN_LEARNINGS="${GSTACK_PROJECTS:-$(gstack_home)/projects/${PROJECT_SLUG:-unknown}}/*learnings*.jsonl"
-    GSTACK_TIMELINE="${GSTACK_PROJECTS:-$(gstack_home)/projects/${PROJECT_SLUG:-unknown}}/timeline.jsonl"
+    GBRAIN_LEARNINGS=${GSTACK_PROJECTS:+"$GSTACK_PROJECTS/*learnings*.jsonl"}
+    GSTACK_TIMELINE=${GSTACK_PROJECTS:+"$GSTACK_PROJECTS/timeline.jsonl"}
     GBRAIN_CLI=$(command -v gbrain 2>/dev/null || echo "")
     GBRAIN_REMOTE=""; [ -f "$HOME/.gstack-brain-remote.txt" ] && GBRAIN_REMOTE="present"
     GSTACK_ARTIFACTS_REMOTE=""; [ -f "$HOME/.gstack-artifacts-remote.txt" ] && GSTACK_ARTIFACTS_REMOTE="present"
@@ -481,10 +484,7 @@ gbrain_detect() {
 # tree has tracked changes or untracked source/configuration files. Only state ledgers
 # are excluded; .codex/config.toml and harness.json affect behavior and count as changes.
 worktree_dirty() {
-    local root="${1:-.}"
-    local state
-    state=$(git -C "$root" status --porcelain --untracked-files=all 2>/dev/null) || return 0
-    printf '%s\n' "$state" | grep -vE '^.. (\.codex/(signals|metrics)/|\.gstack/)' | grep -q '[^[:space:]]'
+    ! _gate clean "${1:-.}" >/dev/null
 }
 
 # --- Advisory output (hooks) ---
@@ -539,71 +539,18 @@ print(json.dumps(out))' 2>/dev/null && return 0
     return 0
 }
 
-# --- Freshness predicate (docs/SIGNALS.md) — ONE implementation for every consumer ---
+# --- Gate API (docs/SIGNALS.md). Shell, hooks and the CLI share one predicate. ---
 
-verification_complete() {
-    jq -e '(.required_checks // ["build", "test", "lint", "arch"]) as $required |
-        . as $signal | .scope == "all" and ($required | type == "array" and length > 0) and
-        all($required[]; (. == "build" or . == "test" or . == "lint" or . == "arch") and $signal.checks[.] == "PASS")' \
-        "${1%/}/.codex/signals/verify-latest.json" >/dev/null 2>&1
-}
-#
-# signal_fresh <root> <verify-latest.json|review-latest.json> [<expected-decision>] [--advance]
-# Returns 0 and prints nothing when the signal exists, parses, carries a known
-# schema_version, has <expected-decision> when one is given, and is FRESH:
-#   commit == HEAD  (and, with --advance — the pre-ship / projection / persist points —
-#                    a clean working tree per worktree_dirty), or
-#   commit != HEAD but the signal's optional `wtree` equals the live working-tree content
-#   fingerprint from gstack's bin/gstack-wtree (a history rewrite, or committing exactly
-#   what was verified). That probe runs LAZILY — only on this path, never per turn — under
-#   `timeout 2`; absent gstack ⇒ the commit path is the permanent answer.
-# Otherwise prints ONE reason token — absent | nojq | malformed | schema | decision:<x> |
-# stale:commit | stale:dirty | stale:wtree — and returns 1 (default-deny for automated
-# consumers; humans read the token as a WARN).
-signal_fresh() {
-    local root="${1:-.}" base="${2:-}" want="" advance=0 a
-    shift 2 2>/dev/null || true
-    for a in "$@"; do case "$a" in --advance) advance=1 ;; *) want="$a" ;; esac; done
-    local f="${root%/}/.codex/signals/$base"
-    [ -f "$f" ] || { echo absent; return 1; }
+_GATE_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gate.py"
+
+_gate() {
     command -v jq >/dev/null 2>&1 || { echo nojq; return 1; }
-    [ "$(wc -c < "$f")" -le 500 ] || { echo oversized; return 1; }
-    jq -e 'type == "object" and (.schema_version | type == "number")' "$f" >/dev/null 2>&1 \
-        || { echo malformed; return 1; }
-    local parsed
-    parsed=$(jq -r '[(.schema_version|tostring), (.decision // ""), (.commit // ""), (.wtree // "")] | @tsv' "$f" 2>/dev/null) \
-        || { echo malformed; return 1; }
-    local sv dec commit wtree
-    IFS=$'\t' read -r sv dec commit wtree <<< "$parsed"
-    [ "$sv" = "1" ] || { echo schema; return 1; }
-    case "$base:$dec" in
-        verify-latest.json:GREEN|verify-latest.json:YELLOW|verify-latest.json:RED|review-latest.json:APPROVE|review-latest.json:REQUEST_CHANGES|review-latest.json:NEEDS_HUMAN) ;;
-        *) echo decision; return 1 ;;
-    esac
-    if [ -n "$want" ] && [ "$dec" != "$want" ]; then echo "decision:${dec:-none}"; return 1; fi
-    local head
-    head=$(git -C "$root" rev-parse HEAD 2>/dev/null || echo "")
-    if [ -n "$commit" ] && [ "$commit" = "$head" ]; then
-        if [ "$advance" = 1 ] && worktree_dirty "$root"; then echo stale:dirty; return 1; fi
-        return 0
-    fi
-    if [ -n "$wtree" ]; then
-        [ -n "${GSTACK_PATH:-}" ] || detect_gstack || true
-        if [ -n "${GSTACK_PATH:-}" ] && [ -x "$GSTACK_PATH/bin/gstack-wtree" ]; then
-            local live
-            if command -v timeout >/dev/null 2>&1; then
-                live=$(cd "$root" && timeout 2 "$GSTACK_PATH/bin/gstack-wtree" 2>/dev/null || echo "")
-            else
-                live=$(cd "$root" && "$GSTACK_PATH/bin/gstack-wtree" 2>/dev/null || echo "")
-            fi
-            # A matching fingerprint covers untracked source too, so no dirty clause applies.
-            [ -n "$live" ] && [ "$live" = "$wtree" ] && return 0
-            echo stale:wtree; return 1
-        fi
-    fi
-    echo stale:commit
-    return 1
+    GSTACK_PATH="${GSTACK_PATH:-}" python3 -IB "$_GATE_LIB" "$@"
 }
+
+verification_complete() { _gate complete "$1" >/dev/null; }
+signal_fresh() { _gate fresh "$@"; }
+release_ready() { _gate release "$1" "${2:-}"; }
 
 # --- History-log writer (skills) ---
 #

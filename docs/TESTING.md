@@ -12,6 +12,10 @@ metrics, hook output channels and signal freshness. Python tests exercise actual
 apply_patch inputs, multi-file/move/EOF edits, full JSON reconstruction, blocking results,
 credential redaction, error handling, metrics, and explicit gate decisions.
 Package/skill tests check supported metadata, portable paths and internal links.
+Git fixtures exercise partial verification, rework, stale reviews, repeated failures,
+simultaneous plans, independent approval and dirty evidence. Batch tests cover dependencies,
+conflicting paths, capacity and recovery. gstack fixtures use local artifacts only.
+These tests simulate decision records. They do not measure model accuracy or cost.
 
 An additional real-CLI smoke test requires Codex 0.162.1+:
 

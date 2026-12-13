@@ -1,6 +1,6 @@
 ---
 name: harness-review
-description: "Independently review changes against architecture, documentation, observability and entropy rules, saving typed findings and a decision signal. Use for review or governance audit; supports --audit. 审查、代码评审、四支柱审计。"
+description: "独立代码评审。Review a change for correctness and risks, or use --audit for a governance audit."
 ---
 
 # Harness Review
@@ -11,7 +11,7 @@ Resolve the project root once. Resolve `PLUGIN_DIR` from this installed skill's 
 
 ## Independent evaluator
 
-Use a fresh Codex review agent when the host exposes agent tools, or an authenticated
+Delegate to a fresh Codex review agent when permitted and available, or an authenticated
 `codex review` process when the user authorizes that route. Agent availability and read-only
 permissions vary by host: request read-only inspection, and use enforced read-only tools or
 sandbox where available. Skill metadata cannot restrict tools. Do not pass credentials.
@@ -34,13 +34,14 @@ Inspect correctness first, then these four dimensions:
 Each finding has `fingerprint` (file:line:rule), `severity` P0/P1/P2, `tag`, and actionable
 `fix`; include source evidence and confidence in the detailed report. Reject speculative
 findings. Deduplicate by fingerprint and escalate severity when confirmed sources disagree.
-Read optional gstack artifacts only when present; use `$oh-my-agents:gstack-sync` for capability detection.
+After independent evaluation, unless `--no-gstack`, follow [the integration contract](../../docs/INTEGRATION.md).
+Use `gstack_detect || true` then `gstack_review_evidence`. Reproduce relevant QA failures.
 Do not invoke gstack's Claude skills or a second Codex model merely to label it cross-model.
 For `--ux`, inspect a representative user interaction if possible; report untested behavior.
 
 ## Governance audit (`--audit`)
 
-This replaces the Claude Dynamic Workflow. Audit the entire selected scope, one pass per
+Audit the entire selected scope, one pass per
 pillar plus cross-cutting contracts. With native agent support, independent auditors may
 work on separate dimensions; otherwise inspect sequentially and retain the independence
 requirement for the final decision. An independent skeptical pass tries to refute each
@@ -55,7 +56,11 @@ or evaluation ambiguity gives NEEDS_HUMAN; otherwise APPROVE. Reconcile an optio
 gstack verdict read-only: opposite conclusions give NEEDS_HUMAN (judgment-slop), never
 silently overrule either evaluator. Missing gstack is optional, not a blocker by itself.
 
-Stamp the decision with the current HEAD and contract freshness evidence; if source changes
+Record plan_id when selected and UTC ts. Set independent=true only for an independent
+evaluation. Set scope=all only for the entire intended change against its actual base and
+all planned acceptance. Use scope=partial for a subset, an unknown base or a narrow audit.
+An empty working diff on a committed branch is insufficient. Include failing reproductions
+and regression checks in the handoff. Stamp HEAD and dirty per the signal contract; if source changes
 during review, invalidate or rerun it. Write `.codex/signals/review-latest.json` and append
 `.codex/metrics/reviews.jsonl` using `append_history_record` from the common library.
 The record includes typed `findings[]`; the compact signal follows the contract byte limit.

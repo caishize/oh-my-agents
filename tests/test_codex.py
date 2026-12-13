@@ -225,6 +225,9 @@ class PackageTests(unittest.TestCase):
         manifest = json.loads((ROOT / ".codex-plugin/plugin.json").read_text())
         market = json.loads((ROOT / ".agents/plugins/marketplace.json").read_text())
         self.assertEqual(manifest["name"], market["plugins"][0]["name"])
+        self.assertEqual(manifest["version"], market["plugins"][0]["version"])
+        for config in ("templates/integration.json", ".codex/integration.json"):
+            self.assertEqual(json.loads((ROOT / config).read_text())["harness"]["version"], manifest["version"])
         for field in ("skills", "hooks"):
             path = manifest[field]
             self.assertTrue(path.startswith("./"))
@@ -258,6 +261,7 @@ class PackageTests(unittest.TestCase):
 
     def test_live_document_links_exist(self):
         paths = [ROOT / "README.md", ROOT / "AGENTS.md"] + list((ROOT / "docs").glob("*.md"))
+        paths.extend((ROOT / "skills").glob("*/SKILL.md"))
         for path in paths:
             for link in re.findall(r"\]\(([^)]+)\)", path.read_text()):
                 if "://" in link or link.startswith("#"):

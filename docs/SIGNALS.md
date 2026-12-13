@@ -30,7 +30,9 @@ PASS. Scope is `all|build|test|lint|arch`; partial scope cannot satisfy the full
 `required_checks` array names the applicable checks confirmed from project instructions/CI;
 only those must PASS. Inapplicable checks may be SKIP with an explanation in history. If
 required_checks is omitted, all four are required. Unknown names and an empty list deny
-release. Include optional `plan_id`, `first_pass` and freshness fingerprint.
+release. Every reported check must be PASS or a non-required SKIP for a full GREEN gate.
+Include plan_id whenever a plan was selected. Keep first_pass and per-task evidence in
+history if space is limited.
 
 Example (encode dynamically, never write these placeholders as a real result):
 
@@ -49,27 +51,41 @@ Decision: APPROVE = independent review found no P0/P1 or unresolved ambiguity;
 REQUEST_CHANGES = any confirmed P0/P1; NEEDS_HUMAN = unresolved evaluation/architecture.
 `needs_human_kind` is `composition-skipped`, `arch-ambiguity`, or `judgment-slop` when needed.
 No independent evaluator yields judgment-slop with the reason explaining availability.
-The history records the evaluation method and confirmed findings; no self-review APPROVE.
+Record `independent: true` only after real independent evaluation. Include `scope: "all"`
+for the entire intended change and `"partial"` otherwise. Store the comparison base, method,
+reproductions and confirmed findings in history. Self-review cannot approve.
 
 History `.codex/metrics/reviews.jsonl` adds typed `findings[]` (≤10, ≤4 KiB), each with
 `fingerprint` (file:line:rule), `severity` P0/P1/P2, `tag` and `fix`. Optional gstack evidence
 is reconciled read-only, not aggregated into an untraceable decision.
 
-## Freshness
+## Freshness and handoff
 
-`signal_fresh <root> <filename> [decision] [--advance]` is the shared predicate.
-It checks schema/enum and HEAD equality. At advancement, the tree must be clean; our own
-state ledgers are excluded. An optional gstack `wtree` content fingerprint permits history
-changes when the verified content is identical. Only stamp it when gstack-wtree is executable
-and both ledger directories are ignored; producers must not mutate gstack files.
-
-Without a content fingerprint, verify/review a committed tree. Committing exactly what was
-checked changes HEAD and requires rerunning the checks. Never stamp a future commit or
-reuse a stale record. Advisory-only calls may explain current state; release uses --advance.
+- Produce a UTC timestamp with Z or +00:00 and up to six fractional digits. Include the
+  exact branch, full commit and `dirty: true` if the source or plan was uncommitted.
+  A dirty verdict is provisional even if the edits are later reverted.
+- With a plan, use its ID on both decisions. Review must cover all changes and be at
+  least as recent as verification. The plan must resolve to one matching file in
+  `docs/exec-plans/{active,completed}/`, pass dependency checks, have no unfinished tasks
+  and at least one accepted task. Skips need a reason in notes. Only done parents satisfy dependencies. With active
+  plans, select the intended ID. Never combine evidence across plans.
+- New runs always include timestamps and branch. For compatibility, legacy unplanned v1
+  pairs without either timestamp may omit branch, independent and review scope.
+  The gate checks recorded claims. It cannot authenticate a reviewer or prove test execution.
+- Use `signal_fresh <root> <filename> [decision] [--advance]` for a single record.
+  Advancement requires a clean tree. Tracked changes always count. Untracked metrics,
+  signals and local gstack QA/deploy/canary reports are excluded.
+- By default commit identity must match HEAD. Only stamp optional `wtree` with an explicitly
+  trusted absolute GSTACK_PATH and ignored ledger directories. If present, the fingerprint
+  must match live content, even on the same commit. Automatic discovery never enables
+  execution. Reverify after commits unless content identity is established.
+- The last history row supplies typed feedback only if its commit, branch, plan, decision,
+  timestamp and reason match the latest record. Three consecutive RED reasons or identical
+  leading review fingerprints on that plan and revision route to investigation.
 
 ## Explicit release gate
 
-`bash "$PLUGIN_DIR/scripts/gate.sh" "$ROOT"` exits nonzero unless full verification GREEN
-and independent review APPROVE are fresh. It does not commit, push, merge or deploy.
-Missing or invalid signals fail. Hooks present the next action and first typed failure/fix;
-Stop advisories never request continuation or fabricate permission decisions.
+`bash "$PLUGIN_DIR/scripts/gate.sh" "$ROOT" [plan-id]` exits nonzero without full GREEN and
+independent APPROVE. Omit the optional argument for unplanned changes. This command never
+commits, pushes, merges or deploys. `scripts/next.py` shares the gate with SessionStart and
+Stop. Its JSON is guidance. Always check the gate exit status before delivery.

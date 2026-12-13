@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import queue
 import subprocess
+import sys
 import tempfile
 import threading
 
@@ -94,6 +95,18 @@ def main():
         install = cli(env, "add", PLUGIN_ID)
         assert install["pluginId"] == PLUGIN_ID, install
         assert Path(install["installedPath"], ".codex-plugin/plugin.json").is_file()
+        # Exercise imports and paths in the installed package, outside its checkout.
+        sample = Path(directory) / "consumer repo"
+        sample.mkdir()
+        subprocess.run(["git", "init", "-q", sample], env=env, check=True)
+        scripts = Path(install["installedPath"]) / "scripts"
+        decision = subprocess.check_output([sys.executable, "-IB", scripts / "next.py", sample],
+                                           cwd=sample, env=env, timeout=10)
+        assert json.loads(decision)["action"] == "inspect"
+        denied = subprocess.run(["bash", scripts / "gate.sh", sample], cwd=sample, env=env,
+                                text=True, capture_output=True, timeout=10)
+        assert denied.returncode == 1 and "absent" in denied.stdout, denied
+        print("PASS: installed router and gate handle a project without evidence")
         listed = cli(env, "list")["installed"]
         assert len(listed) == 1 and listed[0]["enabled"], listed
         print("PASS: local marketplace installs the native Codex plugin")

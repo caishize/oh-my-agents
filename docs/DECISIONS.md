@@ -1,40 +1,27 @@
-# Architecture Decision Records
+# Architecture decisions
 
-Document past choices so agents (and humans) don't rediscover decisions.
-Fill in as decisions are made.
+## ADR-001 · Session-scoped automation · 2026-12-13
 
-> "Lightweight format: 'We chose Postgres over MongoDB because X, Y, Z.'
-> Prevents agents from rediscovering the same decisions differently."
+Use the existing lifecycle entry point with an explicit run mode. Keep ordinary advice
+read-only. One coordinator owns the plan. Host workers handle independent tasks. A fresh
+evaluator challenges the integrated change. Three roles need no permanent agent pool.
 
-## Template
+| Question | Choice and trade-off |
+|---|---|
+| Rebuild a Super Agent or Dynamic Workflow runtime? | Borrow routing, fan-out and recovery. Use native Codex delegation where supported. No background recovery after session exit. |
+| Grade every small change independently? | Use targeted checks per task and one full evaluation of the integrated result. Reopen only confirmed issues, then recheck the final snapshot. |
+| Chain gstack and Claude commands? | Consume existing specs, QA reproductions and bound review artifacts. This avoids duplicate work and keeps the plugin usable without either host. |
+| Add another workflow database? | Derive batches and decisions from v2 plans and v1 signals. The coordinator must reconcile live ownership before reassignment. |
+| Add skills for each phase? | Keep 11 discovery entries and 5 hook registrations. Load the run procedure only when requested. Retain workflows that enforce project-specific contracts. |
 
-```markdown
-## ADR-NNN: [Title]
+Revisit a procedure when the host provides the same observable behavior. Compare real
+task time, repeat check counts, escaped defects and intervention rates on comparable
+workloads. Description size and fixture timings alone cannot establish delivery gains.
 
-**Date**: YYYY-MM-DD
-**Status**: [Proposed / Accepted / Deprecated / Superseded by ADR-NNN]
-**Deciders**: [names]
-
-### Context
-[What is the issue that we're seeing that is motivating this decision?]
-
-### Decision
-[What is the change that we're making?]
-
-### Alternatives Considered
-- [Option A]: [pros/cons]
-- [Option B]: [pros/cons]
-
-### Consequences
-- [Positive consequence]
-- [Negative consequence / trade-off]
-- [Enforcement]: [lint rule / structural test / doc update needed]
-```
-
-## Decision Log
-
-<!-- Add decisions as they are made -->
-
-| ADR | Title | Status | Date |
-|-----|-------|--------|------|
-| <!-- ADR-001 --> | <!-- Layer architecture: Types→Config→Repo→Service→Runtime→UI --> | <!-- Accepted --> | <!-- date --> |
+Design references include [OpenAI harness engineering](https://openai.com/index/harness-engineering/),
+[Symphony](https://openai.com/index/open-source-codex-orchestration-symphony/),
+[Codex skills](https://developers.openai.com/codex/skills/),
+[Anthropic Labs](https://www.anthropic.com/research/harness-design-long-running-apps),
+[Dynamic workflows](https://code.claude.com/docs/en/workflows),
+[DeepSeek Super Agent prototype](https://github.com/deepseek-ai/dsh-superagent-prototype)
+and [gstack contracts](INTEGRATION.md). Super Agent here refers to the routing pattern.
